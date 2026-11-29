@@ -1,0 +1,17 @@
+{
+  "name": "cache-shield",
+  "version": "1.0.0",
+  "description": "Keeps Anthropic prompt caches warm with presence-aware EV math, prevents accidental prefix busts, shields parent sessions during slow subagents/tools, and runs warm-edge compaction before expiry.",
+  "author": {
+    "name": "CacheShield"
+  },
+  "keywords": [
+    "claude-code-mod",
+    "prompt-cache",
+    "cache-warming",
+    "subagent-shield",
+    "compaction"
+  ],
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}

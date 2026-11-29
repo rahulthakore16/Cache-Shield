@@ -1,0 +1,15 @@
+{
+  "name": "cache-shield",
+  "description": "Presence-aware prompt cache warming, bust guards, and warm-edge compaction for Claude Code",
+  "owner": {
+    "name": "rahulthakore16"
+  },
+  "plugins": [
+    {
+      "name": "cache-shield",
+      "source": "./",
+      "description": "Presence-aware prompt cache warming, bust guards, and warm-edge compaction for Claude Code",
+      "version": "1.0.0"
+    }
+  ]
+}
