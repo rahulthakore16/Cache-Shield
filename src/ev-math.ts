@@ -17,105 +17,75 @@ const TINY_PING_OUTPUT_TOKENS = 16;
 const ESTIMATED_COMPACT_OUTPUT_TOKENS = 2_500;
 const TOKENS_PER_MILLION = 1_000_000;
 
+// Anthropic charges 0.1x input for cache reads on most models, 0.05x on Opus/Sonnet 5.5.
+const PRICING_RULES: ReadonlyArray<{
+  matches: (name: string) => boolean;
+  label: string;
+  input: number;
+  output: number;
+  read: number;
+}> = [
+  {
+    matches: (name) => name.includes('opus-5-5') || name.includes('opus-5.5'),
+    label: 'Opus 5.5',
+    input: 4,
+    output: 20,
+    read: 0.05,
+  },
+  {
+    matches: (name) =>
+      ['opus-5', 'opus-4-8', 'opus-4.8', 'opus-4-7', 'opus-4.7', 'opus-4-6', 'opus-4.6', 'opus-4-5', 'opus-4.5'].some(
+        (part) => name.includes(part),
+      ),
+    label: 'Opus 4.5+',
+    input: 5,
+    output: 25,
+    read: 0.1,
+  },
+  { matches: (name) => name.includes('opus'), label: 'Opus 4', input: 15, output: 75, read: 0.1 },
+  {
+    matches: (name) => name.includes('sonnet-5-5') || name.includes('sonnet-5.5'),
+    label: 'Sonnet 5.5',
+    input: 2,
+    output: 10,
+    read: 0.05,
+  },
+  { matches: (name) => name.includes('sonnet-5'), label: 'Sonnet 5', input: 2, output: 10, read: 0.1 },
+  {
+    matches: (name) => name.includes('sonnet-4-6') || name.includes('sonnet-4.6'),
+    label: 'Sonnet 4.6',
+    input: 3,
+    output: 15,
+    read: 0.1,
+  },
+  { matches: (name) => name.includes('sonnet'), label: 'Sonnet', input: 3, output: 15, read: 0.1 },
+  {
+    matches: (name) => name.includes('haiku-5-5') || name.includes('haiku-5.5'),
+    label: 'Haiku 5.5',
+    input: 0.5,
+    output: 2.5,
+    read: 0.1,
+  },
+  { matches: (name) => name.includes('haiku-4'), label: 'Haiku 4.5', input: 1, output: 5, read: 0.1 },
+  { matches: (name) => name.includes('haiku'), label: 'Haiku 3.5', input: 0.8, output: 4, read: 0.1 },
+];
+
 export function getModelPricing(model: string): ModelPricingRates {
-  const normalized = model.toLowerCase();
-
-  if (normalized.includes('opus-5-5') || normalized.includes('opus-5.5')) {
+  const name = model.toLowerCase();
+  const rule = PRICING_RULES.find((entry) => entry.matches(name));
+  if (!rule) {
     return {
-      label: 'Opus 5.5',
-      inputUsdPerMTok: 4.0,
-      outputUsdPerMTok: 20.0,
-      cacheReadMultiplier: 0.05,
-    };
-  }
-  if (
-    normalized.includes('opus-5') ||
-    normalized.includes('opus-4-8') ||
-    normalized.includes('opus-4.8') ||
-    normalized.includes('opus-4-7') ||
-    normalized.includes('opus-4.7') ||
-    normalized.includes('opus-4-6') ||
-    normalized.includes('opus-4.6') ||
-    normalized.includes('opus-4-5') ||
-    normalized.includes('opus-4.5')
-  ) {
-    return {
-      label: 'Opus 4.5+',
-      inputUsdPerMTok: 5.0,
-      outputUsdPerMTok: 25.0,
+      label: 'Default (Sonnet)',
+      inputUsdPerMTok: 3,
+      outputUsdPerMTok: 15,
       cacheReadMultiplier: 0.1,
     };
   }
-  if (normalized.includes('opus')) {
-    return {
-      label: 'Opus 4',
-      inputUsdPerMTok: 15.0,
-      outputUsdPerMTok: 75.0,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-  if (normalized.includes('sonnet-5-5') || normalized.includes('sonnet-5.5')) {
-    return {
-      label: 'Sonnet 5.5',
-      inputUsdPerMTok: 2.0,
-      outputUsdPerMTok: 10.0,
-      cacheReadMultiplier: 0.05,
-    };
-  }
-  if (normalized.includes('sonnet-5')) {
-    return {
-      label: 'Sonnet 5',
-      inputUsdPerMTok: 2.0,
-      outputUsdPerMTok: 10.0,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-  if (normalized.includes('sonnet-4-6') || normalized.includes('sonnet-4.6')) {
-    return {
-      label: 'Sonnet 4.6',
-      inputUsdPerMTok: 3.0,
-      outputUsdPerMTok: 15.0,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-  if (normalized.includes('sonnet')) {
-    return {
-      label: 'Sonnet',
-      inputUsdPerMTok: 3.0,
-      outputUsdPerMTok: 15.0,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-  if (normalized.includes('haiku-5-5') || normalized.includes('haiku-5.5')) {
-    return {
-      label: 'Haiku 5.5',
-      inputUsdPerMTok: 0.5,
-      outputUsdPerMTok: 2.5,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-  if (normalized.includes('haiku-4') || normalized.includes('haiku-4.5')) {
-    return {
-      label: 'Haiku 4.5',
-      inputUsdPerMTok: 1.0,
-      outputUsdPerMTok: 5.0,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-  if (normalized.includes('haiku')) {
-    return {
-      label: 'Haiku 3.5',
-      inputUsdPerMTok: 0.8,
-      outputUsdPerMTok: 4.0,
-      cacheReadMultiplier: 0.1,
-    };
-  }
-
   return {
-    label: 'Default (Sonnet)',
-    inputUsdPerMTok: 3.0,
-    outputUsdPerMTok: 15.0,
-    cacheReadMultiplier: 0.1,
+    label: rule.label,
+    inputUsdPerMTok: rule.input,
+    outputUsdPerMTok: rule.output,
+    cacheReadMultiplier: rule.read,
   };
 }
 
@@ -149,7 +119,6 @@ export function computeRewritePenaltyUsd(
   model: string,
   ttlMs: number,
 ): number {
-  if (cachedTokens <= 0) return 0;
   const pricing = getModelPricing(model);
   const inputPricePerToken = pricing.inputUsdPerMTok / TOKENS_PER_MILLION;
   const writeMultiplier = getWriteMultiplier(ttlMs);
@@ -177,75 +146,31 @@ export function evaluateWarmEv(
   remainingMs: number,
 ): WarmEvResult {
   const writeMultiplier = getWriteMultiplier(state.ttlMs);
-  const avoidedRewriteUsd = computeRewritePenaltyUsd(state.cachedTokens, state.model, state.ttlMs);
+  const avoidedRewriteUsd = computeRewritePenaltyUsd(
+    state.cachedTokens,
+    state.model,
+    state.ttlMs,
+  );
   const pingCostUsd = computePingCostUsd(state.cachedTokens, state.model);
   const evUsd = presence.pReturn * avoidedRewriteUsd - pingCostUsd;
+  const metrics = { evUsd, avoidedRewriteUsd, pingCostUsd, writeMultiplier };
+  const deny = (reason: WarmEvResult['reason']): WarmEvResult => ({
+    shouldWarm: false,
+    ...metrics,
+    reason,
+  });
 
-  if (remainingMs <= 0) {
-    return {
-      shouldWarm: false,
-      evUsd,
-      avoidedRewriteUsd,
-      pingCostUsd,
-      writeMultiplier,
-      reason: 'cache-expired',
-    };
-  }
-
-  const leadMs = computeLeadMs(state.ttlMs);
-  if (remainingMs > leadMs) {
-    return {
-      shouldWarm: false,
-      evUsd,
-      avoidedRewriteUsd,
-      pingCostUsd,
-      writeMultiplier,
-      reason: 'outside-lead-window',
-    };
-  }
-
-  if (state.cachedTokens < config.minTokens) {
-    return {
-      shouldWarm: false,
-      evUsd,
-      avoidedRewriteUsd,
-      pingCostUsd,
-      writeMultiplier,
-      reason: 'below-min-tokens',
-    };
-  }
+  if (remainingMs <= 0) return deny('cache-expired');
+  if (remainingMs > computeLeadMs(state.ttlMs)) return deny('outside-lead-window');
+  if (state.cachedTokens < config.minTokens) return deny('below-min-tokens');
 
   const bypassPingCap = presence.isShielded || presence.hasRecentRepoEdit;
   if (!bypassPingCap && state.pingsUsed >= config.maxIdlePings) {
-    return {
-      shouldWarm: false,
-      evUsd,
-      avoidedRewriteUsd,
-      pingCostUsd,
-      writeMultiplier,
-      reason: 'max-idle-pings',
-    };
+    return deny('max-idle-pings');
   }
+  if (evUsd < config.minEvUsd) return deny('ev-below-threshold');
 
-  if (evUsd < config.minEvUsd) {
-    return {
-      shouldWarm: false,
-      evUsd,
-      avoidedRewriteUsd,
-      pingCostUsd,
-      writeMultiplier,
-      reason: 'ev-below-threshold',
-    };
-  }
-
-  return {
-    shouldWarm: true,
-    evUsd,
-    avoidedRewriteUsd,
-    pingCostUsd,
-    writeMultiplier,
-    reason: 'positive-ev',
-  };
+  return { shouldWarm: true, ...metrics, reason: 'positive-ev' };
 }
 
 export function evaluateCompactEv(
@@ -262,112 +187,33 @@ export function evaluateCompactEv(
     state.cachedTokens * (1 - pricing.cacheReadMultiplier) * inputPricePerToken;
   const estimatedOutputCostUsd = ESTIMATED_COMPACT_OUTPUT_TOKENS * outputPricePerToken;
   const netSavingsUsd = savingsUsd - estimatedOutputCostUsd;
+  const metrics = { savingsUsd, estimatedOutputCostUsd, netSavingsUsd };
+  const skip = (reason: CompactEvResult['reason']): CompactEvResult => ({
+    shouldCompact: false,
+    ...metrics,
+    reason,
+  });
 
-  if (!config.autoCompactOnExpiry) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'opt-in-disabled',
-    };
-  }
-
-  if (state.phase === 'COMPACT_PENDING') {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'already-pending',
-    };
-  }
+  if (!config.autoCompactOnExpiry) return skip('opt-in-disabled');
+  if (state.phase === 'COMPACT_PENDING') return skip('already-pending');
 
   const isBusy =
     state.turnActive ||
     state.inFlightSubagents > 0 ||
     state.inFlightLongTools > 0 ||
     state.trackedAgentIds.length > 0;
-  if (isBusy) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'session-busy',
-    };
-  }
-
-  if (remainingMs <= 0) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'cache-expired',
-    };
-  }
-
-  const leadMs = computeLeadMs(state.ttlMs);
-  if (remainingMs > leadMs) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'outside-lead-window',
-    };
-  }
-
-  if (state.cachedTokens < config.compactMinTokens) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'below-min-tokens',
-    };
-  }
-
-  if (warmDecision.shouldWarm) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'warming-active',
-    };
-  }
+  if (isBusy) return skip('session-busy');
+  if (remainingMs <= 0) return skip('cache-expired');
+  if (remainingMs > computeLeadMs(state.ttlMs)) return skip('outside-lead-window');
+  if (state.cachedTokens < config.compactMinTokens) return skip('below-min-tokens');
+  if (warmDecision.shouldWarm) return skip('warming-active');
 
   const warmingExhaustedOrAfk =
     state.pingsUsed >= config.maxIdlePings || presence.pReturn < 0.1;
-  if (!warmingExhaustedOrAfk) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'warming-active',
-    };
-  }
+  if (!warmingExhaustedOrAfk) return skip('warming-active');
+  if (netSavingsUsd <= 0) return skip('negative-ev');
 
-  if (netSavingsUsd <= 0) {
-    return {
-      shouldCompact: false,
-      savingsUsd,
-      estimatedOutputCostUsd,
-      netSavingsUsd,
-      reason: 'negative-ev',
-    };
-  }
-
-  return {
-    shouldCompact: true,
-    savingsUsd,
-    estimatedOutputCostUsd,
-    netSavingsUsd,
-    reason: 'positive-ev',
-  };
+  return { shouldCompact: true, ...metrics, reason: 'positive-ev' };
 }
 
 function parseTtlString(raw: unknown): number | null {

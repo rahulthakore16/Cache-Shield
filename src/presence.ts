@@ -8,10 +8,7 @@ import {
 const WINDOWS_LAST_INPUT_SCRIPT =
   'Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; } public static class IdleCheck { [DllImport(\\"user32.dll\\")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii); public static uint GetIdleMs() { LASTINPUTINFO lii = new LASTINPUTINFO(); lii.cbSize = (uint)Marshal.SizeOf(lii); return GetLastInputInfo(ref lii) ? ((uint)Environment.TickCount - lii.dwTime) : 0; } }"; [IdleCheck]::GetIdleMs()';
 
-/**
- * Returns a fixed argv array for querying OS HID idle time without invoking a shell.
- * Returns null if the host platform has no supported idle probe.
- */
+// Fixed argv avoids a shell; unsupported platforms return null.
 export function getHidIdleCommand(platform: HostPlatform): readonly string[] | null {
   switch (platform) {
     case 'macos':
@@ -33,10 +30,7 @@ export function getHidIdleCommand(platform: HostPlatform): readonly string[] | n
   }
 }
 
-/**
- * Parses OS HID idle time in milliseconds from the stdout of the platform command.
- * Gracefully returns null on non-zero exit codes or unparseable output.
- */
+// macOS reports HIDIdleTime in nanoseconds; the other probes report milliseconds.
 export function parseHidIdleMs(
   platform: HostPlatform,
   stdout: string,
@@ -69,10 +63,6 @@ export function parseHidIdleMs(
   return null;
 }
 
-/**
- * Computes return probability pReturn (0.0 - 1.0) from active work, recent repo edits,
- * and OS HID idle time (with graceful fallback when HID probing is unavailable).
- */
 export function computePresenceProbability(signals: PresenceSignals): PresenceEstimate {
   const isShielded =
     signals.inFlightSubagents > 0 ||

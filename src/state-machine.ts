@@ -72,7 +72,7 @@ export function recordEditedPath(
   recentEditedPaths: readonly string[],
   filePath: string | undefined,
 ): string[] {
-  if (!filePath || filePath.trim() === '') {
+  if (!filePath?.trim()) {
     return [...recentEditedPaths];
   }
   const next = [filePath, ...recentEditedPaths.filter((p) => p !== filePath)];
@@ -85,9 +85,9 @@ export function applyUsageToState(
   usage: UsageSnapshot,
   now: number,
 ): CacheShieldState {
-  const model = usage.model && usage.model.trim() !== '' ? usage.model : state.model;
-  const cacheWrite = Math.max(0, usage.cache_creation_input_tokens);
-  const cacheRead = Math.max(0, usage.cache_read_input_tokens);
+  const model = usage.model ?? state.model;
+  const cacheWrite = usage.cache_creation_input_tokens;
+  const cacheRead = usage.cache_read_input_tokens;
   const totalCached = cacheRead + cacheWrite;
 
   let ttlMs = state.ttlMs;
@@ -209,6 +209,7 @@ export function applyToolEnd(
   toolName: string,
   now: number,
 ): CacheShieldState {
+  // A tool-end event can arrive without a matching start; counters never go negative.
   const inFlightSubagents = Math.max(
     0,
     state.inFlightSubagents - (isSubagentTool(toolName) ? 1 : 0),
@@ -281,40 +282,13 @@ export function applySessionReset(
   config: CacheShieldConfig,
   model: string,
   now: number,
-  options?: {
-    resumedContextTokens?: number;
-    secondsSinceLastResponse?: number;
-    promptCacheLikelyExpired?: boolean;
-  },
 ): CacheShieldState {
-  const base = createInitialState(model, state.ttlMs, state.ttlSource, config.enabled);
-  const next: CacheShieldState = {
-    ...base,
+  return {
+    ...createInitialState(model, state.ttlMs, state.ttlSource, config.enabled),
     claudeMdHash: state.claudeMdHash,
     toolsHash: state.toolsHash,
     lastUserActivityAt: now,
   };
-
-  if (
-    options &&
-    typeof options.resumedContextTokens === 'number' &&
-    options.resumedContextTokens > 0 &&
-    !options.promptCacheLikelyExpired
-  ) {
-    const agoMs = Math.max(0, (options.secondsSinceLastResponse ?? 0) * 1000);
-    const activityAt = Math.max(0, now - agoMs);
-    const hydrated: CacheShieldState = {
-      ...next,
-      cachedTokens: options.resumedContextTokens,
-      lastCacheReadAt: activityAt,
-    };
-    return {
-      ...hydrated,
-      phase: resolvePhase(hydrated, config, now),
-    };
-  }
-
-  return next;
 }
 
 export function applyCacheInvalidated(
@@ -354,68 +328,46 @@ export function evaluateTick(
     };
   }
 
-  // Prevent concurrent forked pings across overlapping 15s ticks
+  // Overlapping 15s ticks must not start a second fork while one is in flight.
   if (
     state.pingInFlightAt !== null &&
     now - state.pingInFlightAt < PING_IN_FLIGHT_TIMEOUT_MS
   ) {
-    return {
-      kind: 'none',
-      state: { ...state, lastTickAt: now },
-    };
+    return { kind: 'none', state: { ...state, lastTickAt: now } };
   }
 
-  const clearedInFlight: CacheShieldState = {
+  const tickState: CacheShieldState = {
     ...state,
     pingInFlightAt: null,
     lastTickAt: now,
+    phase: resolvePhase(state, config, now),
   };
 
-  if (
-    clearedInFlight.phase === 'COOLED_DOWN' ||
-    clearedInFlight.phase === 'COMPACT_PENDING'
-  ) {
-    return {
-      kind: 'none',
-      state: clearedInFlight,
-    };
+  if (tickState.phase === 'COOLED_DOWN' || tickState.phase === 'COMPACT_PENDING') {
+    return { kind: 'none', state: tickState };
   }
 
-  const remainingMs = computeRemainingTtlMs(clearedInFlight, now);
+  const remainingMs = computeRemainingTtlMs(tickState, now);
   if (remainingMs <= 0) {
-    if (clearedInFlight.cachedTokens > 0 && clearedInFlight.phase !== 'COLD') {
+    if (tickState.cachedTokens > 0 && tickState.phase !== 'COLD') {
       return {
         kind: 'cool-down',
         state: {
-          ...clearedInFlight,
+          ...tickState,
           phase: 'COLD',
           pingsUsed: 0,
           bustWarning: null,
         },
       };
     }
-    return {
-      kind: 'none',
-      state: {
-        ...clearedInFlight,
-        phase: 'COLD',
-      },
-    };
+    return { kind: 'none', state: { ...tickState, phase: 'COLD' } };
   }
 
-  const phasedState: CacheShieldState = {
-    ...clearedInFlight,
-    phase: resolvePhase(clearedInFlight, config, now),
-  };
-
-  const warmDecision = evaluateWarmEv(phasedState, config, presence, remainingMs);
+  const warmDecision = evaluateWarmEv(tickState, config, presence, remainingMs);
   if (warmDecision.shouldWarm) {
     return {
       kind: 'warm',
-      state: {
-        ...phasedState,
-        pingInFlightAt: now,
-      },
+      state: { ...tickState, pingInFlightAt: now },
       presence,
       ev: warmDecision,
       remainingMs,
@@ -423,7 +375,7 @@ export function evaluateTick(
   }
 
   const compactDecision = evaluateCompactEv(
-    phasedState,
+    tickState,
     config,
     presence,
     warmDecision,
@@ -432,20 +384,14 @@ export function evaluateTick(
   if (compactDecision.shouldCompact) {
     return {
       kind: 'compact',
-      state: {
-        ...phasedState,
-        phase: 'COMPACT_PENDING',
-      },
+      state: { ...tickState, phase: 'COMPACT_PENDING' },
       presence,
       compactEv: compactDecision,
       remainingMs,
     };
   }
 
-  return {
-    kind: 'none',
-    state: phasedState,
-  };
+  return { kind: 'none', state: tickState };
 }
 
 export interface ForkOutcome {
@@ -495,7 +441,7 @@ export function applyForkResult(
       },
       stats,
       disarmed: true,
-      logMessage: 'CacheShield: nothing to fork — warming disarmed until next turn.',
+      logMessage: 'CacheShield: nothing to fork; warming disarmed until next turn.',
     };
   }
 
@@ -511,7 +457,7 @@ export function applyForkResult(
     };
   }
 
-  const cacheRead = Math.max(0, result.usage.cache_read_input_tokens);
+  const cacheRead = result.usage.cache_read_input_tokens;
   const expectedMinRead = state.cachedTokens * DEAD_PREFIX_RATIO;
 
   if (cacheRead < expectedMinRead) {
@@ -529,14 +475,14 @@ export function applyForkResult(
       },
       stats: nextStats,
       disarmed: true,
-      logMessage: `CacheShield: dead prefix detected (read ${formatTokenCount(cacheRead)} / ${formatTokenCount(state.cachedTokens)} cached tokens) — warming disarmed to prevent wasted spend.`,
+      logMessage: `CacheShield: dead prefix detected (read ${formatTokenCount(cacheRead)} / ${formatTokenCount(state.cachedTokens)} cached tokens); warming disarmed to prevent wasted spend.`,
     };
   }
 
   const pricing = getModelPricing(state.model);
   const actualPingCost =
     (cacheRead * pricing.cacheReadMultiplier * pricing.inputUsdPerMTok +
-      Math.max(0, result.usage.output_tokens) * pricing.outputUsdPerMTok) /
+      result.usage.output_tokens * pricing.outputUsdPerMTok) /
     1_000_000;
   const avoidedRewriteUsd = computeRewritePenaltyUsd(
     state.cachedTokens,
@@ -593,24 +539,15 @@ export function reduceCacheShieldCommand(
     .filter((t) => t.length > 0);
   const cmd = tokens[0] ?? 'status';
   const arg = tokens[1];
+  const reply = (text: string): CommandReduction => ({
+    state,
+    config,
+    configChanged: false,
+    text,
+  });
 
-  if (cmd === 'status') {
-    return {
-      state,
-      config,
-      configChanged: false,
-      text: formatStatusReport(state, config, stats, now),
-    };
-  }
-
-  if (cmd === 'config') {
-    return {
-      state,
-      config,
-      configChanged: false,
-      text: formatConfigReport(config, state),
-    };
-  }
+  if (cmd === 'status') return reply(formatStatusReport(state, config, stats, now));
+  if (cmd === 'config') return reply(formatConfigReport(config, state));
 
   if (cmd === 'on' || cmd === 'off') {
     const enabled = cmd === 'on';
@@ -675,11 +612,8 @@ export function reduceCacheShieldCommand(
     };
   }
 
-  return {
-    state,
-    config,
-    configChanged: false,
-    text: [
+  return reply(
+    [
       'Usage: /cache-shield [subcommand]',
       '  status         Show current cache state, TTL, and estimated savings',
       '  on | off       Enable or disable CacheShield',
@@ -688,7 +622,7 @@ export function reduceCacheShieldCommand(
       '  ttl 5m | 1h    Override prompt cache TTL window',
       '  config         Display active thresholds and settings',
     ].join('\n'),
-  };
+  );
 }
 
 export function formatCompactTriggerLog(

@@ -14,16 +14,11 @@ export type GuardedCommand = (typeof GUARDED_COMMANDS)[number];
 
 export const GUARD_PROCEED_OPTION = 'Proceed anyway';
 export const GUARD_CANCEL_OPTION = 'Cancel';
-export const GUARD_CANCELLED_TEXT = 'Cancelled by CacheShield — cache preserved.';
+export const GUARD_CANCELLED_TEXT = 'Cancelled by CacheShield: cache preserved.';
 
 export function isGuardedCommand(command: string): command is GuardedCommand {
   const normalized = command.trim().toLowerCase().replace(/^\//, '');
-  return (
-    normalized === 'model' ||
-    normalized === 'mcp' ||
-    normalized === 'clear' ||
-    normalized === 'rewind'
-  );
+  return (GUARDED_COMMANDS as readonly string[]).includes(normalized);
 }
 
 export function evaluateCommandGuard(
@@ -97,7 +92,7 @@ export function evaluatePrefixDrift(
         ? 'CLAUDE.md changed'
         : 'Tool list changed';
 
-  const summary = `${subject} — next turn will rewrite ~${tokensLabel} tokens (${costLabel})`;
+  const summary = `${subject}: next turn will rewrite ~${tokensLabel} tokens (${costLabel})`;
   const fingerprint = `${source}:${nextClaudeMdHash ?? 'none'}:${nextToolsHash ?? 'none'}`;
 
   const warning: BustWarning = {

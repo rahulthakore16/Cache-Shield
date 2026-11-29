@@ -69,7 +69,7 @@ export interface ModelPricingRates {
   label: string;
   inputUsdPerMTok: number;
   outputUsdPerMTok: number;
-  /** Cache read price as a fraction of the base input price (0.1 on most models). */
+  /** Cache reads cost 0.1x input on most models, 0.05x on Opus/Sonnet 5.5. */
   cacheReadMultiplier: number;
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "cache-shield",
   "version": "1.0.0",
-  "description": "Keeps Anthropic prompt caches warm with presence-aware EV math, prevents accidental prefix busts, shields parent sessions during slow subagents/tools, and runs warm-edge compaction before expiry.",
+  "description": "Keeps Anthropic prompt caches warm between turns, guards commands that invalidate cached prefixes, and compacts before TTL expiry.",
   "author": {
     "name": "CacheShield"
   },

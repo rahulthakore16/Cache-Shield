@@ -312,7 +312,6 @@ async function runWarmTurn(
     messageCount: 4,
   });
   for await (const _chunk of stream) {
-    // Drain stream chunks.
   }
   await stream.result;
   await $.turn.complete({
@@ -338,6 +337,10 @@ function usageWithCache(
     cache_creation_input_tokens: tokens,
     ...extra,
   };
+}
+
+async function startSession($: Engine): Promise<void> {
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
 }
 
 async function runCacheShield($: Engine, args = 'status') {
@@ -376,20 +379,17 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     };
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
-    // 255s elapsed -> 45s left (> 30s leadMs): should NOT warm yet
     await h.clock.advance(255_000);
     expect(h.forkRequests).toHaveLength(0);
 
-    // 270s elapsed -> 30s left (<= 30s leadMs) with active HID: MUST warm
     await h.clock.advance(15_000);
     expect(h.forkRequests).toHaveLength(1);
     expect(h.forkRequests[0]?.prompt).toContain('Reply with ok');
     expect(h.forkRequests[0]?.effort).toBeUndefined();
 
-    // Now user goes AFK (15 minutes idle -> pReturn = 0.02 -> negative EV)
     h.setHidIdleMs(900_000);
     await h.clock.advance(285_000);
     expect(h.forkRequests).toHaveLength(1);
@@ -419,15 +419,13 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     };
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
-    // Enter lead window -> first ping sees dead prefix and disarms
     await h.clock.advance(270_000);
     expect(h.forkRequests).toHaveLength(1);
     expect(h.logs.some((line) => line.includes('dead prefix'))).toBe(true);
 
-    // Subsequent ticks must NOT burn money on a disarmed prefix
     await h.clock.advance(30_000);
     expect(h.forkRequests).toHaveLength(1);
   });
@@ -471,14 +469,12 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
       };
     });
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
-    // Start slow Bash tool on main loop
     const slowBash = $.tool.call({ tool: 'Bash', command: 'npm run build-all' });
     await h.clock.settle();
 
-    // Verify AbovePrompt band shows shield notice
     const band = await $.ui.mount({
       plugin: 'cache-shield',
       surface: 'terminal',
@@ -489,13 +485,11 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     expect(shieldText).toBeDefined();
     await band.unmount();
 
-    // Advance into lead window while slow Bash is still running
     await h.clock.advance(270_000);
     expect(h.forkRequests).toHaveLength(1);
     expect(h.submittedPrompts).toHaveLength(0);
-    expect(h.statuses.some((s) => typeof s === 'string' && s.includes('🛡'))).toBe(true);
+    expect(h.statuses.some((s) => typeof s === 'string' && s.includes('shield'))).toBe(true);
 
-    // Finish slow Bash
     await h.clock.advance(30_000);
     await slowBash;
   });
@@ -514,9 +508,8 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     };
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
 
-    // Opt in via slash command
     const toggle = await $.command.run({
       command: 'cache-shield',
       args: 'compact on',
@@ -527,18 +520,15 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
 
     await runWarmTurn($, 'turn-1', usage);
 
-    // Advance into lead window (270s elapsed -> 30s left)
     await h.clock.advance(270_000);
     expect(h.forkRequests).toHaveLength(0);
     expect(h.submittedPrompts).toHaveLength(1);
     expect(h.submittedPrompts[0]?.text).toBe('/compact');
     expect(h.logs.some((line) => line.includes('auto-compacting'))).toBe(true);
 
-    // Next tick before expiry must NOT submit /compact a second time (COMPACT_PENDING)
     await h.clock.advance(15_000);
     expect(h.submittedPrompts).toHaveLength(1);
 
-    // Session compaction resets state cleanly
     await $.session.compact({
       trigger: 'manual',
       messages: [{ role: 'user', text: 'Continue refactoring', toolUses: [] }],
@@ -566,20 +556,18 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     };
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
-    // User chooses Cancel -> /model does NOT run
     const cancelled = await $.command.run({
       command: 'model',
       args: 'claude-opus-4-6',
       origin: COMPOSER_ORIGIN,
       presentation: TERM_PRESENTATION,
     });
-    expect(cancelled.text).toBe('Cancelled by CacheShield — cache preserved.');
+    expect(cancelled.text).toBe('Cancelled by CacheShield: cache preserved.');
     expect(h.modelCommandCalls).toBe(0);
 
-    // User chooses Proceed anyway -> /model runs through next(e)
     h.setAskAnswer('Proceed anyway');
     const proceeded = await $.command.run({
       command: 'model',
@@ -605,10 +593,9 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     };
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
-    // Mutate CLAUDE.md mid-session while cache is warm
     h.setClaudeMd('# Version 2 — extra instructions\n');
     await $.prompt.submit({
       text: 'Continue refactoring',
@@ -632,7 +619,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
   test('/model switch while COLD updates /cache-shield status and pricing immediately', async ($, on) => {
     const h = setupHarness(on, { model: 'claude-sonnet-4-6' });
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
 
     const before = await runCacheShield($);
     expect(before.text).toContain('claude-sonnet-4-6 (Sonnet 4.6, $3/MTok in)');
@@ -658,7 +645,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     expect((h.latestState())?.phase).toBe('WARM');
 
@@ -685,7 +672,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     const cancelled = await $.command.run({
@@ -694,7 +681,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
       origin: COMPOSER_ORIGIN,
       presentation: TERM_PRESENTATION,
     });
-    expect(cancelled.text).toBe('Cancelled by CacheShield — cache preserved.');
+    expect(cancelled.text).toBe('Cancelled by CacheShield: cache preserved.');
 
     const state = h.latestState();
     expect(state?.model).toBe('claude-sonnet-4-6');
@@ -704,7 +691,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
 
   test('slash commands update config, persist it, and survive a session restart', async ($, on) => {
     const h = setupHarness(on, { model: 'claude-sonnet-4-6' });
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
 
     expect((await runCacheShield($)).text).toContain('CacheShield Status');
     expect((await runCacheShield($, 'off')).text).toContain('paused');
@@ -723,7 +710,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     expect(config.text).toContain('ttl:                 1h (manual override)');
     expect((await runCacheShield($, 'bogus')).text).toContain('Usage: /cache-shield');
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     const configAfterRestart = await runCacheShield($, 'config');
     expect(configAfterRestart.text).toContain('guardEnabled:        off');
     expect(configAfterRestart.text).toContain('ttl:                 1h (manual override)');
@@ -734,7 +721,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
       model: 'claude-sonnet-4-6',
       envVars: { ANTHROPIC_CACHE_TTL: '1h' },
     });
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
 
     expect((await runCacheShield($)).text).toContain('TTL window:     1h (auto-env');
   });
@@ -749,7 +736,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     });
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     expect((await runCacheShield($)).text).toContain('TTL window:     1h (auto-settings');
 
     await runWarmTurn($, 'turn-1', usage);
@@ -763,7 +750,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     });
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     expect((await runCacheShield($)).text).toContain('TTL window:     1h (auto-usage');
@@ -779,7 +766,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     });
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runCacheShield($, 'ttl 5m');
     await runWarmTurn($, 'turn-1', usage);
 
@@ -791,7 +778,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(10_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     await h.clock.advance(270_000);
 
@@ -807,7 +794,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     await h.clock.advance(270_000);
 
@@ -822,7 +809,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     await h.clock.advance(240_000);
     h.setRepoMtimeMs(h.clock.now() - 60_000);
@@ -840,7 +827,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     await h.clock.advance(270_000);
 
@@ -856,7 +843,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     await h.clock.advance(270_000);
     expect(h.forkRequests).toHaveLength(1);
@@ -901,7 +888,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
       };
     });
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     const agentCall = $.tool.call({
@@ -941,7 +928,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
       return { result: { ok: true } };
     });
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     const mcpCall = $.tool.call({ tool: 'mcp__test__ping', payload: 'x' });
@@ -966,7 +953,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     for (const command of ['mcp', 'clear', 'rewind'] as const) {
@@ -976,7 +963,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
         origin: COMPOSER_ORIGIN,
         presentation: TERM_PRESENTATION,
       });
-      expect(result.text).toBe('Cancelled by CacheShield — cache preserved.');
+      expect(result.text).toBe('Cancelled by CacheShield: cache preserved.');
     }
     expect(h.guardedCommandCalls).toHaveLength(0);
   });
@@ -989,7 +976,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(30_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     const below = await $.command.run({
@@ -1016,7 +1003,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     h.setToolNames(['Read', 'Edit', 'Bash']);
@@ -1042,7 +1029,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     h.setDotClaudeMd('# Dot v2\n');
@@ -1063,7 +1050,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     const warmBand = await $.ui.mount({
@@ -1103,7 +1090,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
     await h.clock.advance(270_000);
 
@@ -1125,7 +1112,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
 
     for (const [index, command] of ['clear', 'rewind'].entries()) {
       await runWarmTurn($, `turn-${command}`, usage);
@@ -1160,7 +1147,7 @@ describe('CacheShield Tier-1 Claude Code Mod', () => {
     const usage = usageWithCache(120_000);
     registerWarmTurnStep(on, usage);
 
-    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true });
+    await startSession($);
     await runWarmTurn($, 'turn-1', usage);
 
     await $.session.end({

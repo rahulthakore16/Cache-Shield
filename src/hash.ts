@@ -2,10 +2,7 @@ const FNV64_OFFSET_BASIS = 0xcbf29ce484222325n;
 const FNV64_PRIME = 0x100000001b3n;
 const MASK_64 = 0xffffffffffffffffn;
 
-/**
- * Pure TypeScript 64-bit FNV-1a hash over UTF-8 code units.
- * Returns a zero-padded 16-character lowercase hex digest with zero host dependencies.
- */
+// FNV-1a over UTF-8 code units, with no host dependencies.
 export function fnv1a64Hex(input: string): string {
   let hash = FNV64_OFFSET_BASIS;
 

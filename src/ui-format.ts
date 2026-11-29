@@ -62,7 +62,7 @@ export function formatStatusLine(
 
   const remainingMs = computeRemainingTtlMs(state, now);
   if (state.phase === 'COMPACT_PENDING') {
-    return `🗜 Compacting ${formatTokenCount(state.cachedTokens)} warm`;
+    return `compacting ${formatTokenCount(state.cachedTokens)} warm`;
   }
   if (remainingMs <= 0 || state.cachedTokens < config.minTokens) {
     return undefined;
@@ -77,12 +77,12 @@ export function formatStatusLine(
     state.trackedAgentIds.length > 0;
 
   if (isShielded) {
-    return `🛡 ${tokens} · ${ttl}`;
+    return `shield ${tokens} · ${ttl}`;
   }
   if (state.phase === 'COOLED_DOWN') {
-    return `❄ ${tokens} · disarmed`;
+    return `disarmed ${tokens}`;
   }
-  return `☕ ${tokens} · ${ttl}`;
+  return `warm ${tokens} · ${ttl}`;
 }
 
 export function formatAbovePromptBand(
@@ -98,7 +98,7 @@ export function formatAbovePromptBand(
 
   if (state.bustWarning !== null) {
     return {
-      text: `⚠ ${state.bustWarning.summary}`,
+      text: `warning: ${state.bustWarning.summary}`,
       color: 'warning',
     };
   }
@@ -112,7 +112,7 @@ export function formatAbovePromptBand(
 
   if (state.phase === 'COMPACT_PENDING') {
     return {
-      text: `🗜 Warm-edge compaction pending · ${tokens} tokens · ${ttl} left`,
+      text: `Compaction pending · ${tokens} tokens · ${ttl} left`,
       color: 'claude',
     };
   }
@@ -125,21 +125,21 @@ export function formatAbovePromptBand(
 
   if (isShielded) {
     return {
-      text: `🛡 Shielding parent cache · ${tokens} · ${ttl} left`,
+      text: `Shielding parent cache · ${tokens} · ${ttl} left`,
       color: 'claude',
     };
   }
 
   if (state.phase === 'COOLED_DOWN') {
     return {
-      text: `❄ CacheShield disarmed (${state.disarmedReason ?? 'prefix cooled'}) · ${tokens}`,
+      text: `CacheShield disarmed (${state.disarmedReason ?? 'prefix cooled'}) · ${tokens}`,
       color: 'subtle',
     };
   }
 
   const penalty = formatUsd(computeRewritePenaltyUsd(state.cachedTokens, state.model, state.ttlMs));
   return {
-    text: `☕ Cache warm · ${tokens} · ${ttl} left · ${penalty} at risk · pings ${state.pingsUsed}/${config.maxIdlePings}`,
+    text: `Cache warm · ${tokens} · ${ttl} left · ${penalty} rewrite risk · pings ${state.pingsUsed}/${config.maxIdlePings}`,
     color: 'success',
   };
 }
@@ -163,9 +163,9 @@ export function formatStatusReport(
     `  Cached prefix:  ${formatTokenCount(state.cachedTokens)} tokens (${remainingMs > 0 ? `${formatDurationShort(remainingMs)} left` : 'cold'})`,
     `  TTL window:     ${formatTtlLabel(state.ttlMs)} (${state.ttlSource}, ${multiplier}x write, lead ${formatDurationShort(computeLeadMs(state.ttlMs))})`,
     `  Rewrite risk:   ~${formatUsd(penaltyUsd)} (est.)`,
-    `  Idle pings:     ${state.pingsUsed}/${config.maxIdlePings}${activeShields > 0 ? ` · 🛡 Shielding parent cache (${activeShields} active)` : ''}`,
+    `  Idle pings:     ${state.pingsUsed}/${config.maxIdlePings}${activeShields > 0 ? ` · Shielding parent cache (${activeShields} active)` : ''}`,
     `  Protections:    guard=${config.guardEnabled ? 'on' : 'off'}, warm-compact=${config.autoCompactOnExpiry ? 'on' : 'off'}`,
-    `  Lifetime (est): ${formatUsd(stats.estimatedSavedUsd)} saved · ${stats.pingsSent} pings (${formatUsd(stats.estimatedPingSpendUsd)}) · ${stats.bustsPrevented} busts prevented · ${stats.warmCompactsTriggered} warm compacts`,
+    `  Lifetime (est): ${formatUsd(stats.estimatedSavedUsd)} saved, ${stats.pingsSent} pings (${formatUsd(stats.estimatedPingSpendUsd)}), ${stats.bustsPrevented} busts prevented, ${stats.warmCompactsTriggered} warm compacts`,
   ];
 
   if (state.bustWarning) {

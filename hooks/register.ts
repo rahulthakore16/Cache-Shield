@@ -72,9 +72,7 @@ async function loadConfig($: EngineInterface): Promise<CacheShieldConfig> {
 async function saveConfig($: EngineInterface, config: CacheShieldConfig): Promise<void> {
   try {
     await $.store.set('config', config);
-  } catch {
-    // Fail open if store write is unavailable.
-  }
+  } catch {}
 }
 
 async function loadStats($: EngineInterface): Promise<LifetimeStats> {
@@ -89,9 +87,7 @@ async function loadStats($: EngineInterface): Promise<LifetimeStats> {
 async function saveStats($: EngineInterface, stats: LifetimeStats): Promise<void> {
   try {
     await $.store.set('stats', stats);
-  } catch {
-    // Fail open if store write is unavailable.
-  }
+  } catch {}
 }
 
 async function detectTtlAndModel(
@@ -104,9 +100,7 @@ async function detectTtlAndModel(
     if (typeof currentModel === 'string' && currentModel.trim() !== '') {
       model = currentModel;
     }
-  } catch {
-    // Use default model name when unavailable.
-  }
+  } catch {}
 
   let anthropicCacheTtl: string | undefined;
   let claudeCodeCacheTtl: string | undefined;
@@ -159,9 +153,7 @@ async function readOrInitState(
     if (held.value !== undefined) {
       return held.value;
     }
-  } catch {
-    // Fall through to initialization.
-  }
+  } catch {}
   const detected = await detectTtlAndModel($, config);
   return createInitialState(detected.model, detected.ttlMs, detected.ttlSource, config.enabled);
 }
@@ -174,14 +166,21 @@ async function writeStateAndStatus(
 ): Promise<void> {
   try {
     await $.state.set({ plugin: 'cache-shield', key: 'session' }, state);
-  } catch {
-    // Fail open if state write fails.
-  }
+  } catch {}
   try {
     $.ui.status(formatStatusLine(state, config, now));
-  } catch {
-    // Fail open if status update fails.
-  }
+  } catch {}
+}
+
+async function readStateContext($: EngineInterface): Promise<{
+  now: number;
+  config: CacheShieldConfig;
+  state: CacheShieldState;
+}> {
+  const now = await $.clock.now();
+  const config = await loadConfig($);
+  const state = await readOrInitState($, config);
+  return { now, config, state };
 }
 
 async function readOptionalFile($: EngineInterface, path: string): Promise<string | null> {
@@ -229,9 +228,7 @@ async function probeLatestRepoEditMtimeMs(
           latest = stat.mtimeMs;
         }
       }
-    } catch {
-      // Missing or inaccessible paths are ignored gracefully.
-    }
+    } catch {}
   }
 
   return latest;
@@ -264,9 +261,7 @@ async function probeHostHidIdleMs($: EngineInterface): Promise<number | null> {
 
 async function runBackgroundTick($: EngineInterface): Promise<void> {
   try {
-    const now = await $.clock.now();
-    const config = await loadConfig($);
-    const state = await readOrInitState($, config);
+    const { now, config, state } = await readStateContext($);
 
     const remainingMs = computeRemainingTtlMs(state, now);
     const leadMs = computeLeadMs(state.ttlMs);
@@ -332,15 +327,12 @@ async function runBackgroundTick($: EngineInterface): Promise<void> {
       $.ui.log(
         formatCompactTriggerLog(action.state.cachedTokens, action.compactEv.netSavingsUsd),
       );
+      // A slash-prefixed $.prompt.submit is rejected while busy or headless.
       try {
         await $.command.run({ command: 'compact' });
-      } catch {
-        // Fail open if prompt submission is rejected while busy or headless.
-      }
+      } catch {}
     }
-  } catch {
-    // Background timer ticks must never crash the session.
-  }
+  } catch {}
 }
 
 function extractEditedFilePath(eventObj: Record<string, unknown>): string | undefined {
@@ -368,7 +360,7 @@ export const register: Register = (on) => {
       const existing = await $.state.get({ plugin: 'cache-shield', key: 'session' });
       const hashes = await computePrefixHashes($);
 
-      const hydratedBase =
+      const state =
         existing.value !== undefined
           ? {
               ...existing.value,
@@ -384,15 +376,18 @@ export const register: Register = (on) => {
               config.enabled,
             );
 
-      const nextState: CacheShieldState = {
-        ...hydratedBase,
-        claudeMdHash: hashes.claudeMdHash ?? hydratedBase.claudeMdHash,
-        toolsHash: hashes.toolsHash ?? hydratedBase.toolsHash,
-        pingInFlightAt: null,
-        lastUserActivityAt: hydratedBase.lastUserActivityAt ?? now,
-      };
-
-      await writeStateAndStatus($, nextState, config, now);
+      await writeStateAndStatus(
+        $,
+        {
+          ...state,
+          claudeMdHash: hashes.claudeMdHash ?? state.claudeMdHash,
+          toolsHash: hashes.toolsHash ?? state.toolsHash,
+          pingInFlightAt: null,
+          lastUserActivityAt: state.lastUserActivityAt ?? now,
+        },
+        config,
+        now,
+      );
 
       await $.command.register({
         name: 'cache-shield',
@@ -407,9 +402,7 @@ export const register: Register = (on) => {
       activeTickTimer = $.clock.every(TICK_INTERVAL_MS, () => {
         void runBackgroundTick($);
       });
-    } catch {
-      // Fail open on startup hydration errors.
-    }
+    } catch {}
     return started;
   });
 
@@ -421,15 +414,11 @@ export const register: Register = (on) => {
     }
     try {
       if (e.reason === 'clear' || e.reason === 'resume') {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const current = await readOrInitState($, config);
+        const { now, config, state: current } = await readStateContext($);
         const cleared = applySessionReset(current, config, current.model, now);
         await writeStateAndStatus($, cleared, config, now);
       }
-    } catch {
-      // Fail open on session end.
-    }
+    } catch {}
     return result;
   });
 
@@ -437,15 +426,11 @@ export const register: Register = (on) => {
     const result = await next(e);
     try {
       if (e.agentId === undefined && !('skip' in result && result.skip !== undefined)) {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const current = await readOrInitState($, config);
+        const { now, config, state: current } = await readStateContext($);
         const compacted = applySessionCompact(current, config, result.tokensAfter, now);
         await writeStateAndStatus($, compacted, config, now);
       }
-    } catch {
-      // Fail open on compaction hook.
-    }
+    } catch {}
     return result;
   });
 
@@ -453,15 +438,11 @@ export const register: Register = (on) => {
     const result = await next(e);
     try {
       if (e.agentId === undefined) {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const current = await readOrInitState($, config);
+        const { now, config, state: current } = await readStateContext($);
         const updated = applyTurnStart(current, config, now);
         await writeStateAndStatus($, updated, config, now);
       }
-    } catch {
-      // Fail open on turn start.
-    }
+    } catch {}
     return result;
   });
 
@@ -473,29 +454,21 @@ export const register: Register = (on) => {
     const stepResult = await stream.result;
     try {
       if (e.agentId === undefined && stepResult.usage !== null) {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const current = await readOrInitState($, config);
+        const { now, config, state: current } = await readStateContext($);
         const updated = applyUsageToState(current, config, stepResult.usage, now);
         await writeStateAndStatus($, updated, config, now);
       }
-    } catch {
-      // Fail open on turn step usage tracking.
-    }
+    } catch {}
     return stepResult;
   });
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e);
     try {
-      const now = await $.clock.now();
-      const config = await loadConfig($);
-      const current = await readOrInitState($, config);
+      const { now, config, state: current } = await readStateContext($);
       const updated = applyTurnComplete(current, config, e.usage, e.agentId, now);
       await writeStateAndStatus($, updated, config, now);
-    } catch {
-      // Fail open on turn complete.
-    }
+    } catch {}
     return result;
   });
 
@@ -510,14 +483,10 @@ export const register: Register = (on) => {
 
     if (tracksShield || editedPath !== undefined) {
       try {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const current = await readOrInitState($, config);
+        const { now, config, state: current } = await readStateContext($);
         const updated = applyToolStart(current, config, toolName, editedPath, now);
         await writeStateAndStatus($, updated, config, now);
-      } catch {
-        // Fail open before tool execution.
-      }
+      } catch {}
     }
 
     try {
@@ -525,14 +494,10 @@ export const register: Register = (on) => {
     } finally {
       if (tracksShield) {
         try {
-          const now = await $.clock.now();
-          const config = await loadConfig($);
-          const current = await readOrInitState($, config);
+          const { now, config, state: current } = await readStateContext($);
           const updated = applyToolEnd(current, config, toolName, now);
           await writeStateAndStatus($, updated, config, now);
-        } catch {
-          // Fail open after tool execution.
-        }
+        } catch {}
       }
     }
   });
@@ -541,23 +506,17 @@ export const register: Register = (on) => {
     const result = await next(e);
     try {
       if (!('deny' in result && result.deny !== undefined) && result.agentId !== undefined) {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const current = await readOrInitState($, config);
+        const { now, config, state: current } = await readStateContext($);
         const updated = applyAgentSpawned(current, config, result.agentId, now);
         await writeStateAndStatus($, updated, config, now);
       }
-    } catch {
-      // Fail open on agent spawn tracking.
-    }
+    } catch {}
     return result;
   });
 
   on('prompt.submit', async ($, e, next) => {
     try {
-      const now = await $.clock.now();
-      const config = await loadConfig($);
-      const current = await readOrInitState($, config);
+      const { now, config, state: current } = await readStateContext($);
       const hashes = await computePrefixHashes($);
       const drift = evaluatePrefixDrift(
         current,
@@ -567,34 +526,33 @@ export const register: Register = (on) => {
         hashes.toolsHash,
       );
 
-      const nextState: CacheShieldState = {
-        ...current,
-        lastUserActivityAt: now,
-        claudeMdHash: hashes.claudeMdHash ?? current.claudeMdHash,
-        toolsHash: hashes.toolsHash ?? current.toolsHash,
-        bustWarning: drift.warning,
-        lastLoggedBustFingerprint:
-          drift.shouldLog && drift.warning !== null
-            ? drift.warning.fingerprint
-            : current.lastLoggedBustFingerprint,
-      };
-
-      await writeStateAndStatus($, nextState, config, now);
+      await writeStateAndStatus(
+        $,
+        {
+          ...current,
+          lastUserActivityAt: now,
+          claudeMdHash: hashes.claudeMdHash ?? current.claudeMdHash,
+          toolsHash: hashes.toolsHash ?? current.toolsHash,
+          bustWarning: drift.warning,
+          lastLoggedBustFingerprint:
+            drift.shouldLog && drift.warning !== null
+              ? drift.warning.fingerprint
+              : current.lastLoggedBustFingerprint,
+        },
+        config,
+        now,
+      );
 
       if (drift.shouldLog && drift.warning !== null) {
         $.ui.log(`CacheShield: ${drift.warning.summary}`);
       }
-    } catch {
-      // Fail open on prompt submit drift check.
-    }
+    } catch {}
     return next(e);
   });
 
   on('command.run', { command: 'cache-shield' }, async ($, e) => {
     try {
-      const now = await $.clock.now();
-      const config = await loadConfig($);
-      const state = await readOrInitState($, config);
+      const { now, config, state } = await readStateContext($);
       const stats = await loadStats($);
       let liveModel: string | undefined;
       try {
@@ -632,9 +590,7 @@ export const register: Register = (on) => {
         return next(e);
       }
 
-      const now = await $.clock.now();
-      const config = await loadConfig($);
-      const state = await readOrInitState($, config);
+      const { now, config, state } = await readStateContext($);
       const check = evaluateCommandGuard(e.command, state, config, now);
 
       if (check.shouldGuard) {
@@ -645,7 +601,6 @@ export const register: Register = (on) => {
             header: 'CacheShield',
           });
         } catch {
-          // Dialog dismissed or headless refusal -> preserve cache.
           answer = GUARD_CANCEL_OPTION;
         }
 
@@ -664,7 +619,6 @@ export const register: Register = (on) => {
         shouldInvalidateAfter = true;
       }
     } catch {
-      // Fail open if guard check itself errors.
       return next(e);
     }
 
@@ -672,9 +626,7 @@ export const register: Register = (on) => {
     const resetsCache = e.command === 'clear' || e.command === 'rewind';
     if (shouldInvalidateAfter || resetsCache || e.command === 'model') {
       try {
-        const now = await $.clock.now();
-        const config = await loadConfig($);
-        const state = await readOrInitState($, config);
+        const { now, config, state } = await readStateContext($);
         let nextModel: string | undefined;
         try {
           nextModel = await $.session.model();
@@ -693,9 +645,7 @@ export const register: Register = (on) => {
         ) {
           await writeStateAndStatus($, { ...state, model: nextModel }, config, now);
         }
-      } catch {
-        // Fail open after guarded command finishes.
-      }
+      } catch {}
     }
     return result;
   });
