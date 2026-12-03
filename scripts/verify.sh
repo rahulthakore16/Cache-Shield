@@ -94,20 +94,8 @@ check_present \
   "hooks/register.ts"
 
 echo
-echo "== claude plugin validate =="
-validate_out="$(claude plugin validate . 2>&1)" || {
-  printf '%s\n' "$validate_out"
-  fail=1
-}
-printf '%s\n' "$validate_out"
-
-# Test-file type errors surface as code warnings; the directory icon warning is
-# informational and does not change the verdict.
-code_warnings="${validate_out%%Plugin directory checks for*}"
-if printf '%s\n' "$code_warnings" | grep -qE '⚠ Found [0-9]+ warnings|error TS[0-9]+'; then
-  echo "FAIL: plugin validation reported code or TypeScript warnings"
-  fail=1
-fi
+echo "== claude plugin validate --strict =="
+claude plugin validate . --strict || fail=1
 
 if [ "$strict_directory" -eq 1 ]; then
   echo

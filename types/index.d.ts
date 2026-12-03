@@ -7,8 +7,6 @@ declare module 'claude-code' {
     | 'COOLED_DOWN'
     | 'DISABLED';
 
-  type HostPlatform = 'macos' | 'windows' | 'wsl' | 'linux' | 'unknown';
-
   type TtlSource = 'default' | 'auto-usage' | 'auto-env' | 'auto-settings' | 'manual';
 
   interface CacheShieldConfig {
@@ -25,7 +23,6 @@ declare module 'claude-code' {
 
   interface LifetimeStats {
     pingsSent: number;
-    pingsSkipped: number;
     deadPrefixDisarms: number;
     warmCompactsTriggered: number;
     bustsPrevented: number;
@@ -34,12 +31,8 @@ declare module 'claude-code' {
   }
 
   interface BustWarning {
-    source: 'claude-md' | 'tools' | 'both';
     summary: string;
     fingerprint: string;
-    rewriteTokens: number;
-    rewriteCostUsd: number;
-    detectedAt: number;
   }
 
   interface CacheShieldState {
@@ -63,7 +56,6 @@ declare module 'claude-code' {
     lastLoggedBustFingerprint: string | null;
     disarmedReason: string | null;
     pingInFlightAt: number | null;
-    lastTickAt: number | null;
   }
 
 

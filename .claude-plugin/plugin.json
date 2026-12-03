@@ -3,8 +3,12 @@
   "version": "1.0.0",
   "description": "Keeps Anthropic prompt caches warm between turns, guards commands that invalidate cached prefixes, and compacts before TTL expiry.",
   "author": {
-    "name": "CacheShield"
+    "name": "Rahul Thakore",
+    "url": "https://github.com/rahulthakore16"
   },
+  "homepage": "https://github.com/rahulthakore16/cache-shield",
+  "repository": "https://github.com/rahulthakore16/cache-shield",
+  "license": "MIT",
   "keywords": [
     "claude-code-mod",
     "prompt-cache",
@@ -12,6 +16,10 @@
     "subagent-shield",
     "compaction"
   ],
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/rahulthakore16/cache-shield#readme",
   "types": "./types/index.d.ts",
-  "license": "MIT"
+  "network": {
+    "hosts": []
+  }
 }

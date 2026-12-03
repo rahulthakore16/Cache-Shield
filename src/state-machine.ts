@@ -44,7 +44,7 @@ export function isLongRunningTool(toolName: string): boolean {
   return toolName === 'Bash' || toolName.startsWith('mcp__');
 }
 
-export function resolvePhase(
+function resolvePhase(
   state: CacheShieldState,
   config: CacheShieldConfig,
   now: number,
@@ -52,11 +52,8 @@ export function resolvePhase(
   if (!config.enabled) {
     return 'DISABLED';
   }
-  if (state.phase === 'COMPACT_PENDING') {
-    return 'COMPACT_PENDING';
-  }
-  if (state.phase === 'COOLED_DOWN') {
-    return 'COOLED_DOWN';
+  if (state.phase === 'COMPACT_PENDING' || state.phase === 'COOLED_DOWN') {
+    return state.phase;
   }
   const remainingMs = computeRemainingTtlMs(state, now);
   if (remainingMs <= 0 || state.cachedTokens < config.minTokens) {
@@ -68,15 +65,25 @@ export function resolvePhase(
   return 'WARM';
 }
 
-export function recordEditedPath(
+function withResolvedPhase(
+  state: CacheShieldState,
+  config: CacheShieldConfig,
+  now: number,
+): CacheShieldState {
+  return { ...state, phase: resolvePhase(state, config, now) };
+}
+
+function recordEditedPath(
   recentEditedPaths: readonly string[],
   filePath: string | undefined,
 ): string[] {
   if (!filePath?.trim()) {
     return [...recentEditedPaths];
   }
-  const next = [filePath, ...recentEditedPaths.filter((p) => p !== filePath)];
-  return next.slice(0, MAX_RECENT_EDITED_PATHS);
+  return [filePath, ...recentEditedPaths.filter((path) => path !== filePath)].slice(
+    0,
+    MAX_RECENT_EDITED_PATHS,
+  );
 }
 
 export function applyUsageToState(
@@ -104,25 +111,24 @@ export function applyUsageToState(
     ttlSource = 'auto-usage';
   }
 
-  const nextState: CacheShieldState = {
-    ...state,
-    model,
-    ttlMs,
-    ttlSource,
-    cachedTokens: totalCached > 0 ? totalCached : state.cachedTokens,
-    lastCacheWriteAt: cacheWrite > 0 ? now : state.lastCacheWriteAt,
-    lastCacheReadAt: cacheRead > 0 ? now : state.lastCacheReadAt,
-    lastUserActivityAt: now,
-    pingsUsed: totalCached > 0 ? 0 : state.pingsUsed,
-    bustWarning: totalCached > 0 ? null : state.bustWarning,
-    disarmedReason: totalCached > 0 ? null : state.disarmedReason,
-    phase: state.phase === 'COOLED_DOWN' && totalCached > 0 ? 'WARM' : state.phase,
-  };
-
-  return {
-    ...nextState,
-    phase: resolvePhase(nextState, config, now),
-  };
+  return withResolvedPhase(
+    {
+      ...state,
+      model,
+      ttlMs,
+      ttlSource,
+      cachedTokens: totalCached > 0 ? totalCached : state.cachedTokens,
+      lastCacheWriteAt: cacheWrite > 0 ? now : state.lastCacheWriteAt,
+      lastCacheReadAt: cacheRead > 0 ? now : state.lastCacheReadAt,
+      lastUserActivityAt: now,
+      pingsUsed: totalCached > 0 ? 0 : state.pingsUsed,
+      bustWarning: totalCached > 0 ? null : state.bustWarning,
+      disarmedReason: totalCached > 0 ? null : state.disarmedReason,
+      phase: state.phase === 'COOLED_DOWN' && totalCached > 0 ? 'WARM' : state.phase,
+    },
+    config,
+    now,
+  );
 }
 
 export function applyTurnStart(
@@ -130,17 +136,17 @@ export function applyTurnStart(
   config: CacheShieldConfig,
   now: number,
 ): CacheShieldState {
-  const next: CacheShieldState = {
-    ...state,
-    turnActive: true,
-    lastUserActivityAt: now,
-    disarmedReason: null,
-    phase: state.phase === 'COOLED_DOWN' ? 'COLD' : state.phase,
-  };
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
+  return withResolvedPhase(
+    {
+      ...state,
+      turnActive: true,
+      lastUserActivityAt: now,
+      disarmedReason: null,
+      phase: state.phase === 'COOLED_DOWN' ? 'COLD' : state.phase,
+    },
+    config,
+    now,
+  );
 }
 
 export function applyTurnComplete(
@@ -151,29 +157,24 @@ export function applyTurnComplete(
   now: number,
 ): CacheShieldState {
   if (agentId !== undefined) {
-    const trackedAgentIds = state.trackedAgentIds.filter((id) => id !== agentId);
-    const updated: CacheShieldState = {
-      ...state,
-      trackedAgentIds,
-    };
-    return {
-      ...updated,
-      phase: resolvePhase(updated, config, now),
-    };
+    return withResolvedPhase(
+      {
+        ...state,
+        trackedAgentIds: state.trackedAgentIds.filter((id) => id !== agentId),
+      },
+      config,
+      now,
+    );
   }
 
-  let next: CacheShieldState = {
+  const afterTurn = {
     ...state,
     turnActive: false,
     lastUserActivityAt: now,
   };
-  if (usage) {
-    next = applyUsageToState(next, config, usage, now);
-  }
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
+  return usage
+    ? applyUsageToState(afterTurn, config, usage, now)
+    : withResolvedPhase(afterTurn, config, now);
 }
 
 export function applyToolStart(
@@ -183,24 +184,17 @@ export function applyToolStart(
   editedPath: string | undefined,
   now: number,
 ): CacheShieldState {
-  const recentEditedPaths = recordEditedPath(state.recentEditedPaths, editedPath);
-  const inFlightSubagents =
-    state.inFlightSubagents + (isSubagentTool(toolName) ? 1 : 0);
-  const inFlightLongTools =
-    state.inFlightLongTools + (isLongRunningTool(toolName) ? 1 : 0);
-
-  const next: CacheShieldState = {
-    ...state,
-    inFlightSubagents,
-    inFlightLongTools,
-    recentEditedPaths,
-    lastUserActivityAt: now,
-  };
-
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
+  return withResolvedPhase(
+    {
+      ...state,
+      inFlightSubagents: state.inFlightSubagents + (isSubagentTool(toolName) ? 1 : 0),
+      inFlightLongTools: state.inFlightLongTools + (isLongRunningTool(toolName) ? 1 : 0),
+      recentEditedPaths: recordEditedPath(state.recentEditedPaths, editedPath),
+      lastUserActivityAt: now,
+    },
+    config,
+    now,
+  );
 }
 
 export function applyToolEnd(
@@ -210,25 +204,21 @@ export function applyToolEnd(
   now: number,
 ): CacheShieldState {
   // A tool-end event can arrive without a matching start; counters never go negative.
-  const inFlightSubagents = Math.max(
-    0,
-    state.inFlightSubagents - (isSubagentTool(toolName) ? 1 : 0),
+  return withResolvedPhase(
+    {
+      ...state,
+      inFlightSubagents: Math.max(
+        0,
+        state.inFlightSubagents - (isSubagentTool(toolName) ? 1 : 0),
+      ),
+      inFlightLongTools: Math.max(
+        0,
+        state.inFlightLongTools - (isLongRunningTool(toolName) ? 1 : 0),
+      ),
+    },
+    config,
+    now,
   );
-  const inFlightLongTools = Math.max(
-    0,
-    state.inFlightLongTools - (isLongRunningTool(toolName) ? 1 : 0),
-  );
-
-  const next: CacheShieldState = {
-    ...state,
-    inFlightSubagents,
-    inFlightLongTools,
-  };
-
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
 }
 
 export function applyAgentSpawned(
@@ -237,20 +227,17 @@ export function applyAgentSpawned(
   agentId: string,
   now: number,
 ): CacheShieldState {
-  const trackedAgentIds = state.trackedAgentIds.includes(agentId)
-    ? state.trackedAgentIds
-    : [...state.trackedAgentIds, agentId];
-
-  const next: CacheShieldState = {
-    ...state,
-    trackedAgentIds,
-    lastUserActivityAt: now,
-  };
-
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
+  return withResolvedPhase(
+    {
+      ...state,
+      trackedAgentIds: state.trackedAgentIds.includes(agentId)
+        ? state.trackedAgentIds
+        : [...state.trackedAgentIds, agentId],
+      lastUserActivityAt: now,
+    },
+    config,
+    now,
+  );
 }
 
 export function applySessionCompact(
@@ -259,22 +246,22 @@ export function applySessionCompact(
   tokensAfter: number | undefined,
   now: number,
 ): CacheShieldState {
-  const next: CacheShieldState = {
-    ...state,
-    phase: config.enabled ? 'COLD' : 'DISABLED',
-    cachedTokens: typeof tokensAfter === 'number' && tokensAfter > 0 ? tokensAfter : 0,
-    lastCacheWriteAt: null,
-    lastCacheReadAt: null,
-    lastUserActivityAt: now,
-    pingsUsed: 0,
-    bustWarning: null,
-    disarmedReason: null,
-    pingInFlightAt: null,
-  };
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
+  return withResolvedPhase(
+    {
+      ...state,
+      phase: config.enabled ? 'COLD' : 'DISABLED',
+      cachedTokens: typeof tokensAfter === 'number' && tokensAfter > 0 ? tokensAfter : 0,
+      lastCacheWriteAt: null,
+      lastCacheReadAt: null,
+      lastUserActivityAt: now,
+      pingsUsed: 0,
+      bustWarning: null,
+      disarmedReason: null,
+      pingInFlightAt: null,
+    },
+    config,
+    now,
+  );
 }
 
 export function applySessionReset(
@@ -297,22 +284,22 @@ export function applyCacheInvalidated(
   now: number,
   nextModel?: string,
 ): CacheShieldState {
-  const next: CacheShieldState = {
-    ...state,
-    model: nextModel ?? state.model,
-    cachedTokens: 0,
-    lastCacheWriteAt: null,
-    lastCacheReadAt: null,
-    pingsUsed: 0,
-    bustWarning: null,
-    disarmedReason: null,
-    pingInFlightAt: null,
-    phase: config.enabled ? 'COLD' : 'DISABLED',
-  };
-  return {
-    ...next,
-    phase: resolvePhase(next, config, now),
-  };
+  return withResolvedPhase(
+    {
+      ...state,
+      model: nextModel ?? state.model,
+      cachedTokens: 0,
+      lastCacheWriteAt: null,
+      lastCacheReadAt: null,
+      pingsUsed: 0,
+      bustWarning: null,
+      disarmedReason: null,
+      pingInFlightAt: null,
+      phase: config.enabled ? 'COLD' : 'DISABLED',
+    },
+    config,
+    now,
+  );
 }
 
 export function evaluateTick(
@@ -324,7 +311,7 @@ export function evaluateTick(
   if (!config.enabled) {
     return {
       kind: 'none',
-      state: { ...state, phase: 'DISABLED', lastTickAt: now },
+      state: { ...state, phase: 'DISABLED' },
     };
   }
 
@@ -333,13 +320,12 @@ export function evaluateTick(
     state.pingInFlightAt !== null &&
     now - state.pingInFlightAt < PING_IN_FLIGHT_TIMEOUT_MS
   ) {
-    return { kind: 'none', state: { ...state, lastTickAt: now } };
+    return { kind: 'none', state };
   }
 
   const tickState: CacheShieldState = {
     ...state,
     pingInFlightAt: null,
-    lastTickAt: now,
     phase: resolvePhase(state, config, now),
   };
 
@@ -349,17 +335,6 @@ export function evaluateTick(
 
   const remainingMs = computeRemainingTtlMs(tickState, now);
   if (remainingMs <= 0) {
-    if (tickState.cachedTokens > 0 && tickState.phase !== 'COLD') {
-      return {
-        kind: 'cool-down',
-        state: {
-          ...tickState,
-          phase: 'COLD',
-          pingsUsed: 0,
-          bustWarning: null,
-        },
-      };
-    }
     return { kind: 'none', state: { ...tickState, phase: 'COLD' } };
   }
 
@@ -368,9 +343,6 @@ export function evaluateTick(
     return {
       kind: 'warm',
       state: { ...tickState, pingInFlightAt: now },
-      presence,
-      ev: warmDecision,
-      remainingMs,
     };
   }
 
@@ -385,49 +357,36 @@ export function evaluateTick(
     return {
       kind: 'compact',
       state: { ...tickState, phase: 'COMPACT_PENDING' },
-      presence,
       compactEv: compactDecision,
-      remainingMs,
     };
   }
 
   return { kind: 'none', state: tickState };
 }
 
-export interface ForkOutcome {
+interface ForkOutcome {
   state: CacheShieldState;
   stats: LifetimeStats;
-  disarmed: boolean;
   logMessage: string | null;
 }
+
+type ForkUsage = Pick<
+  UsageSnapshot,
+  'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens'
+>;
+
+type ForkResult =
+  | { isAnswered: true; usage: ForkUsage }
+  | { isAnswered: false; reason: string; usage?: ForkUsage };
 
 export function applyForkResult(
   state: CacheShieldState,
   config: CacheShieldConfig,
   stats: LifetimeStats,
-  result:
-    | {
-        isAnswered: true;
-        usage: {
-          input_tokens: number;
-          output_tokens: number;
-          cache_read_input_tokens: number;
-          cache_creation_input_tokens: number;
-        };
-      }
-    | {
-        isAnswered: false;
-        reason: string;
-        usage?: {
-          input_tokens: number;
-          output_tokens: number;
-          cache_read_input_tokens: number;
-          cache_creation_input_tokens: number;
-        };
-      },
+  result: ForkResult,
   now: number,
 ): ForkOutcome {
-  const baseState: CacheShieldState = {
+  const afterFork: CacheShieldState = {
     ...state,
     pingInFlightAt: null,
   };
@@ -435,24 +394,19 @@ export function applyForkResult(
   if (!result.isAnswered && result.reason === 'nothing-to-fork') {
     return {
       state: {
-        ...baseState,
+        ...afterFork,
         phase: 'COOLED_DOWN',
         disarmedReason: 'nothing-to-fork',
       },
       stats,
-      disarmed: true,
       logMessage: 'CacheShield: nothing to fork; warming disarmed until next turn.',
     };
   }
 
   if (!result.usage) {
     return {
-      state: {
-        ...baseState,
-        phase: resolvePhase(baseState, config, now),
-      },
+      state: withResolvedPhase(afterFork, config, now),
       stats,
-      disarmed: false,
       logMessage: null,
     };
   }
@@ -461,20 +415,19 @@ export function applyForkResult(
   const expectedMinRead = state.cachedTokens * DEAD_PREFIX_RATIO;
 
   if (cacheRead < expectedMinRead) {
-    const nextStats: LifetimeStats = {
+    const deadPrefixStats: LifetimeStats = {
       ...stats,
       pingsSent: stats.pingsSent + 1,
       deadPrefixDisarms: stats.deadPrefixDisarms + 1,
     };
     return {
       state: {
-        ...baseState,
+        ...afterFork,
         phase: 'COOLED_DOWN',
         disarmedReason: 'dead-prefix',
         pingsUsed: state.pingsUsed + 1,
       },
-      stats: nextStats,
-      disarmed: true,
+      stats: deadPrefixStats,
       logMessage: `CacheShield: dead prefix detected (read ${formatTokenCount(cacheRead)} / ${formatTokenCount(state.cachedTokens)} cached tokens); warming disarmed to prevent wasted spend.`,
     };
   }
@@ -489,13 +442,14 @@ export function applyForkResult(
     state.model,
     state.ttlMs,
   );
-  const estimatedNetSaved = Math.max(
-    0,
-    avoidedRewriteUsd - (actualPingCost > 0 ? actualPingCost : computePingCostUsd(state.cachedTokens, state.model)),
-  );
+  const pingCostUsd =
+    actualPingCost > 0
+      ? actualPingCost
+      : computePingCostUsd(state.cachedTokens, state.model);
+  const estimatedNetSaved = Math.max(0, avoidedRewriteUsd - pingCostUsd);
 
-  const nextState: CacheShieldState = {
-    ...baseState,
+  const afterRead: CacheShieldState = {
+    ...afterFork,
     cachedTokens: Math.max(state.cachedTokens, cacheRead),
     lastCacheReadAt: now,
     pingsUsed: state.pingsUsed + 1,
@@ -503,22 +457,18 @@ export function applyForkResult(
   };
 
   return {
-    state: {
-      ...nextState,
-      phase: resolvePhase(nextState, config, now),
-    },
+    state: withResolvedPhase(afterRead, config, now),
     stats: {
       ...stats,
       pingsSent: stats.pingsSent + 1,
       estimatedPingSpendUsd: stats.estimatedPingSpendUsd + actualPingCost,
       estimatedSavedUsd: stats.estimatedSavedUsd + estimatedNetSaved,
     },
-    disarmed: false,
     logMessage: null,
   };
 }
 
-export interface CommandReduction {
+interface CommandReduction {
   state: CacheShieldState;
   config: CacheShieldConfig;
   configChanged: boolean;
@@ -552,13 +502,17 @@ export function reduceCacheShieldCommand(
   if (cmd === 'on' || cmd === 'off') {
     const enabled = cmd === 'on';
     const nextConfig: CacheShieldConfig = { ...config, enabled };
-    const nextState: CacheShieldState = {
-      ...state,
-      disarmedReason: enabled ? null : state.disarmedReason,
-      phase: enabled ? resolvePhase({ ...state, phase: 'COLD' }, nextConfig, now) : 'DISABLED',
-    };
+    const afterToggle = withResolvedPhase(
+      {
+        ...state,
+        disarmedReason: enabled ? null : state.disarmedReason,
+        phase: enabled ? 'COLD' : 'DISABLED',
+      },
+      nextConfig,
+      now,
+    );
     return {
-      state: nextState,
+      state: afterToggle,
       config: nextConfig,
       configChanged: true,
       text: enabled
@@ -596,16 +550,8 @@ export function reduceCacheShieldCommand(
   if (cmd === 'ttl' && (arg === '5m' || arg === '1h')) {
     const ttlMs = arg === '1h' ? TTL_1H_MS : TTL_5M_MS;
     const nextConfig: CacheShieldConfig = { ...config, ttlOverrideMs: ttlMs };
-    const nextState: CacheShieldState = {
-      ...state,
-      ttlMs,
-      ttlSource: 'manual',
-    };
     return {
-      state: {
-        ...nextState,
-        phase: resolvePhase(nextState, nextConfig, now),
-      },
+      state: withResolvedPhase({ ...state, ttlMs, ttlSource: 'manual' }, nextConfig, now),
       config: nextConfig,
       configChanged: true,
       text: `CacheShield TTL set to ${arg} (${arg === '1h' ? '2.0x' : '1.25x'} write multiplier).`,

@@ -8,15 +8,15 @@ import type {
 } from './types';
 import { formatDurationShort, formatTokenCount, formatUsd } from './ui-format';
 
-export const GUARDED_COMMANDS = ['model', 'mcp', 'clear', 'rewind'] as const;
+const GUARDED_COMMANDS = ['model', 'mcp', 'clear', 'rewind'] as const;
 
-export type GuardedCommand = (typeof GUARDED_COMMANDS)[number];
+type GuardedCommand = (typeof GUARDED_COMMANDS)[number];
 
 export const GUARD_PROCEED_OPTION = 'Proceed anyway';
 export const GUARD_CANCEL_OPTION = 'Cancel';
 export const GUARD_CANCELLED_TEXT = 'Cancelled by CacheShield: cache preserved.';
 
-export function isGuardedCommand(command: string): command is GuardedCommand {
+function isGuardedCommand(command: string): command is GuardedCommand {
   const normalized = command.trim().toLowerCase().replace(/^\//, '');
   return (GUARDED_COMMANDS as readonly string[]).includes(normalized);
 }
@@ -34,7 +34,7 @@ export function evaluateCommandGuard(
   const shouldGuard =
     config.enabled &&
     config.guardEnabled &&
-    isGuardedCommand(normalized) &&
+    isGuardedCommand(command) &&
     remainingMs > 0 &&
     state.cachedTokens >= config.guardMinTokens;
 
@@ -42,9 +42,6 @@ export function evaluateCommandGuard(
 
   return {
     shouldGuard,
-    command: normalized,
-    cachedTokens: state.cachedTokens,
-    remainingMs,
     penaltyUsd,
     question,
   };
@@ -78,7 +75,7 @@ export function evaluatePrefixDrift(
     };
   }
 
-  const source: BustWarning['source'] =
+  const source =
     claudeMdChanged && toolsChanged ? 'both' : claudeMdChanged ? 'claude-md' : 'tools';
 
   const rewriteCostUsd = computeRewritePenaltyUsd(state.cachedTokens, state.model, state.ttlMs);
@@ -96,12 +93,8 @@ export function evaluatePrefixDrift(
   const fingerprint = `${source}:${nextClaudeMdHash ?? 'none'}:${nextToolsHash ?? 'none'}`;
 
   const warning: BustWarning = {
-    source,
     summary,
     fingerprint,
-    rewriteTokens: state.cachedTokens,
-    rewriteCostUsd,
-    detectedAt: now,
   };
 
   return {

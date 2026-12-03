@@ -3,7 +3,7 @@ const FNV64_PRIME = 0x100000001b3n;
 const MASK_64 = 0xffffffffffffffffn;
 
 // FNV-1a over UTF-8 code units, with no host dependencies.
-export function fnv1a64Hex(input: string): string {
+function fnv1a64Hex(input: string): string {
   let hash = FNV64_OFFSET_BASIS;
 
   for (let i = 0; i < input.length; i++) {

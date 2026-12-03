@@ -1,4 +1,4 @@
-import type { EngineInterface, Register, Timer } from 'claude-code';
+import type { EngineInterface, Register, Timer, ToolCallInput } from 'claude-code';
 import {
   GUARD_CANCEL_OPTION,
   GUARD_CANCELLED_TEXT,
@@ -38,6 +38,7 @@ import {
 import {
   DEFAULT_CONFIG,
   DEFAULT_STATS,
+  REPO_EDIT_WINDOW_MS,
   TICK_INTERVAL_MS,
   createInitialState,
   normalizeConfig,
@@ -72,7 +73,9 @@ async function loadConfig($: EngineInterface): Promise<CacheShieldConfig> {
 async function saveConfig($: EngineInterface, config: CacheShieldConfig): Promise<void> {
   try {
     await $.store.set('config', config);
-  } catch {}
+  } catch {
+    // Config persistence is best-effort; a failed write must not break the hook.
+  }
 }
 
 async function loadStats($: EngineInterface): Promise<LifetimeStats> {
@@ -87,20 +90,25 @@ async function loadStats($: EngineInterface): Promise<LifetimeStats> {
 async function saveStats($: EngineInterface, stats: LifetimeStats): Promise<void> {
   try {
     await $.store.set('stats', stats);
-  } catch {}
+  } catch {
+    // Stats are best-effort; a failed write must not break the hook.
+  }
+}
+
+async function readSessionModel($: EngineInterface): Promise<string | undefined> {
+  try {
+    const model = await $.session.model();
+    return typeof model === 'string' && model.trim() !== '' ? model : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function detectTtlAndModel(
   $: EngineInterface,
   config: CacheShieldConfig,
 ): Promise<{ model: string; ttlMs: number; ttlSource: CacheShieldState['ttlSource'] }> {
-  let model = 'claude-sonnet-4-6';
-  try {
-    const currentModel = await $.session.model();
-    if (typeof currentModel === 'string' && currentModel.trim() !== '') {
-      model = currentModel;
-    }
-  } catch {}
+  const model = (await readSessionModel($)) ?? 'claude-sonnet-4-6';
 
   let anthropicCacheTtl: string | undefined;
   let claudeCodeCacheTtl: string | undefined;
@@ -158,6 +166,7 @@ async function readOrInitState(
   return createInitialState(detected.model, detected.ttlMs, detected.ttlSource, config.enabled);
 }
 
+// State and status updates must never break a host event.
 async function writeStateAndStatus(
   $: EngineInterface,
   state: CacheShieldState,
@@ -181,6 +190,14 @@ async function readStateContext($: EngineInterface): Promise<{
   const config = await loadConfig($);
   const state = await readOrInitState($, config);
   return { now, config, state };
+}
+
+async function updateSessionState(
+  $: EngineInterface,
+  apply: (state: CacheShieldState, config: CacheShieldConfig, now: number) => CacheShieldState,
+): Promise<void> {
+  const { now, config, state } = await readStateContext($);
+  await writeStateAndStatus($, apply(state, config, now), config, now);
 }
 
 async function readOptionalFile($: EngineInterface, path: string): Promise<string | null> {
@@ -252,8 +269,8 @@ async function probeHostHidIdleMs($: EngineInterface): Promise<number | null> {
   }
 
   try {
-    const res = await $.process.run(argv, { timeoutMs: 2_000 });
-    return parseHidIdleMs(platform, res.stdout, res.exitCode);
+    const probe = await $.process.run(argv, { timeoutMs: 2_000 });
+    return parseHidIdleMs(platform, probe.stdout, probe.exitCode);
   } catch {
     return null;
   }
@@ -280,7 +297,7 @@ async function runBackgroundTick($: EngineInterface): Promise<void> {
       const hasRecentRepoEdit =
         latestRepoEditMtimeMs !== null &&
         now - latestRepoEditMtimeMs >= 0 &&
-        now - latestRepoEditMtimeMs < 180_000;
+        now - latestRepoEditMtimeMs < REPO_EDIT_WINDOW_MS;
       if (!hasRecentRepoEdit) {
         hidIdleMs = await probeHostHidIdleMs($);
       }
@@ -332,18 +349,17 @@ async function runBackgroundTick($: EngineInterface): Promise<void> {
         await $.command.run({ command: 'compact' });
       } catch {}
     }
-  } catch {}
+  } catch {
+    // Background ticks are best-effort; a host failure must not stop the timer.
+  }
 }
 
-function extractEditedFilePath(eventObj: Record<string, unknown>): string | undefined {
-  const tool = eventObj['tool'];
-  if (tool === 'Edit' || tool === 'Write') {
-    const filePath = eventObj['file_path'];
-    return typeof filePath === 'string' ? filePath : undefined;
+function extractEditedFilePath(event: ToolCallInput): string | undefined {
+  if (event.tool === 'Edit' || event.tool === 'Write') {
+    return typeof event.file_path === 'string' ? event.file_path : undefined;
   }
-  if (tool === 'NotebookEdit') {
-    const notebookPath = eventObj['notebook_path'];
-    return typeof notebookPath === 'string' ? notebookPath : undefined;
+  if (event.tool === 'NotebookEdit') {
+    return typeof event.notebook_path === 'string' ? event.notebook_path : undefined;
   }
   return undefined;
 }
@@ -426,21 +442,19 @@ export const register: Register = (on) => {
     const result = await next(e);
     try {
       if (e.agentId === undefined && !('skip' in result && result.skip !== undefined)) {
-        const { now, config, state: current } = await readStateContext($);
-        const compacted = applySessionCompact(current, config, result.tokensAfter, now);
-        await writeStateAndStatus($, compacted, config, now);
+        await updateSessionState($, (state, config, now) =>
+          applySessionCompact(state, config, result.tokensAfter, now),
+        );
       }
     } catch {}
     return result;
-  });
+  }).catch(($, e, next) => next(e));
 
   on('turn.start', async ($, e, next) => {
     const result = await next(e);
     try {
       if (e.agentId === undefined) {
-        const { now, config, state: current } = await readStateContext($);
-        const updated = applyTurnStart(current, config, now);
-        await writeStateAndStatus($, updated, config, now);
+        await updateSessionState($, applyTurnStart);
       }
     } catch {}
     return result;
@@ -452,11 +466,12 @@ export const register: Register = (on) => {
       yield chunk;
     }
     const stepResult = await stream.result;
+    const usage = stepResult.usage;
     try {
-      if (e.agentId === undefined && stepResult.usage !== null) {
-        const { now, config, state: current } = await readStateContext($);
-        const updated = applyUsageToState(current, config, stepResult.usage, now);
-        await writeStateAndStatus($, updated, config, now);
+      if (e.agentId === undefined && usage !== null) {
+        await updateSessionState($, (state, config, now) =>
+          applyUsageToState(state, config, usage, now),
+        );
       }
     } catch {}
     return stepResult;
@@ -465,9 +480,9 @@ export const register: Register = (on) => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e);
     try {
-      const { now, config, state: current } = await readStateContext($);
-      const updated = applyTurnComplete(current, config, e.usage, e.agentId, now);
-      await writeStateAndStatus($, updated, config, now);
+      await updateSessionState($, (state, config, now) =>
+        applyTurnComplete(state, config, e.usage, e.agentId, now),
+      );
     } catch {}
     return result;
   });
@@ -477,15 +492,13 @@ export const register: Register = (on) => {
     const toolName = e.tool;
     const tracksShield =
       isParentCall && (isSubagentTool(toolName) || isLongRunningTool(toolName));
-    const editedPath = isParentCall
-      ? extractEditedFilePath(e as unknown as Record<string, unknown>)
-      : undefined;
+    const editedPath = isParentCall ? extractEditedFilePath(e) : undefined;
 
     if (tracksShield || editedPath !== undefined) {
       try {
-        const { now, config, state: current } = await readStateContext($);
-        const updated = applyToolStart(current, config, toolName, editedPath, now);
-        await writeStateAndStatus($, updated, config, now);
+        await updateSessionState($, (state, config, now) =>
+          applyToolStart(state, config, toolName, editedPath, now),
+        );
       } catch {}
     }
 
@@ -494,25 +507,29 @@ export const register: Register = (on) => {
     } finally {
       if (tracksShield) {
         try {
-          const { now, config, state: current } = await readStateContext($);
-          const updated = applyToolEnd(current, config, toolName, now);
-          await writeStateAndStatus($, updated, config, now);
+          await updateSessionState($, (state, config, now) =>
+            applyToolEnd(state, config, toolName, now),
+          );
         } catch {}
       }
     }
-  });
+  }).catch(($, e, next) => next(e));
 
   on('agent.spawn', async ($, e, next) => {
     const result = await next(e);
+    const spawnedAgentId = result.agentId;
     try {
-      if (!('deny' in result && result.deny !== undefined) && result.agentId !== undefined) {
-        const { now, config, state: current } = await readStateContext($);
-        const updated = applyAgentSpawned(current, config, result.agentId, now);
-        await writeStateAndStatus($, updated, config, now);
+      if (
+        !('deny' in result && result.deny !== undefined) &&
+        spawnedAgentId !== undefined
+      ) {
+        await updateSessionState($, (state, config, now) =>
+          applyAgentSpawned(state, config, spawnedAgentId, now),
+        );
       }
     } catch {}
     return result;
-  });
+  }).catch(($, e, next) => next(e));
 
   on('prompt.submit', async ($, e, next) => {
     try {
@@ -548,22 +565,14 @@ export const register: Register = (on) => {
       }
     } catch {}
     return next(e);
-  });
+  }).catch(($, e, next) => next(e));
 
   on('command.run', { command: 'cache-shield' }, async ($, e) => {
     try {
       const { now, config, state } = await readStateContext($);
       const stats = await loadStats($);
-      let liveModel: string | undefined;
-      try {
-        liveModel = await $.session.model();
-      } catch {
-        liveModel = undefined;
-      }
-      const freshState =
-        typeof liveModel === 'string' && liveModel.trim() !== ''
-          ? { ...state, model: liveModel }
-          : state;
+      const liveModel = await readSessionModel($);
+      const freshState = liveModel === undefined ? state : { ...state, model: liveModel };
       const reduced = reduceCacheShieldCommand(e.args, freshState, config, stats, now);
 
       if (reduced.configChanged) {
@@ -584,7 +593,7 @@ export const register: Register = (on) => {
   });
 
   on('command.run', { command: ['model', 'mcp', 'clear', 'rewind'] }, async ($, e, next) => {
-    let shouldInvalidateAfter = false;
+    let guardProceeded = false;
     try {
       if (e.origin.kind === 'plugin' && e.origin.name === 'cache-shield') {
         return next(e);
@@ -616,7 +625,7 @@ export const register: Register = (on) => {
             isTextDisplayOnly: true,
           };
         }
-        shouldInvalidateAfter = true;
+        guardProceeded = true;
       }
     } catch {
       return next(e);
@@ -624,31 +633,21 @@ export const register: Register = (on) => {
 
     const result = await next(e);
     const resetsCache = e.command === 'clear' || e.command === 'rewind';
-    if (shouldInvalidateAfter || resetsCache || e.command === 'model') {
+    if (guardProceeded || resetsCache || e.command === 'model') {
       try {
         const { now, config, state } = await readStateContext($);
-        let nextModel: string | undefined;
-        try {
-          nextModel = await $.session.model();
-        } catch {
-          nextModel = undefined;
-        }
-        const hasModel = typeof nextModel === 'string' && nextModel.trim() !== '';
-        const modelChanged = hasModel && nextModel !== state.model;
-        if (shouldInvalidateAfter || resetsCache || modelChanged) {
+        const nextModel = await readSessionModel($);
+        const modelChanged = nextModel !== undefined && nextModel !== state.model;
+        if (guardProceeded || resetsCache || modelChanged) {
           const invalidated = applyCacheInvalidated(state, config, now, nextModel);
           await writeStateAndStatus($, invalidated, config, now);
-        } else if (
-          e.command === 'model' &&
-          typeof nextModel === 'string' &&
-          nextModel.trim() !== ''
-        ) {
+        } else if (e.command === 'model' && nextModel !== undefined) {
           await writeStateAndStatus($, { ...state, model: nextModel }, config, now);
         }
       } catch {}
     }
     return result;
-  });
+  }).catch(($, e, next) => next(e));
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     try {

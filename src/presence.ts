@@ -24,10 +24,8 @@ export function getHidIdleCommand(platform: HostPlatform): readonly string[] | n
         '-Command',
         WINDOWS_LAST_INPUT_SCRIPT,
       ];
-    case 'unknown':
     default:
-      return null;
-  }
+      return null;  }
 }
 
 // macOS reports HIDIdleTime in nanoseconds; the other probes report milliseconds.
@@ -63,6 +61,14 @@ export function parseHidIdleMs(
   return null;
 }
 
+function estimate(
+  pReturn: number,
+  isShielded = false,
+  hasRecentRepoEdit = false,
+): PresenceEstimate {
+  return { pReturn, isShielded, hasRecentRepoEdit };
+}
+
 export function computePresenceProbability(signals: PresenceSignals): PresenceEstimate {
   const isShielded =
     signals.inFlightSubagents > 0 ||
@@ -71,63 +77,23 @@ export function computePresenceProbability(signals: PresenceSignals): PresenceEs
 
   const hasRecentRepoEdit =
     signals.latestRepoEditMtimeMs !== null &&
-    Number.isFinite(signals.latestRepoEditMtimeMs) &&
     signals.now - signals.latestRepoEditMtimeMs >= 0 &&
     signals.now - signals.latestRepoEditMtimeMs < REPO_EDIT_WINDOW_MS;
 
   if (signals.turnActive || isShielded) {
-    return {
-      pReturn: 1.0,
-      reason: 'active-work',
-      isShielded,
-      hasRecentRepoEdit,
-    };
+    return estimate(1.0, isShielded, hasRecentRepoEdit);
   }
 
   if (hasRecentRepoEdit) {
-    return {
-      pReturn: 0.85,
-      reason: 'recent-repo-edit',
-      isShielded: false,
-      hasRecentRepoEdit: true,
-    };
+    return estimate(0.85, false, true);
   }
 
-  if (
-    signals.hidIdleMs !== null &&
-    Number.isFinite(signals.hidIdleMs) &&
-    signals.hidIdleMs >= 0
-  ) {
-    if (signals.hidIdleMs < 60_000) {
-      return {
-        pReturn: 0.65,
-        reason: 'hid-active',
-        isShielded: false,
-        hasRecentRepoEdit: false,
-      };
-    }
-    if (signals.hidIdleMs < 300_000) {
-      return {
-        pReturn: 0.30,
-        reason: 'hid-idle',
-        isShielded: false,
-        hasRecentRepoEdit: false,
-      };
-    }
-    if (signals.hidIdleMs < 600_000) {
-      return {
-        pReturn: 0.12,
-        reason: 'hid-idle',
-        isShielded: false,
-        hasRecentRepoEdit: false,
-      };
-    }
-    return {
-      pReturn: 0.02,
-      reason: 'hid-afk',
-      isShielded: false,
-      hasRecentRepoEdit: false,
-    };
+  const hidIdleMs = signals.hidIdleMs;
+  if (hidIdleMs !== null) {
+    if (hidIdleMs < 60_000) return estimate(0.65);
+    if (hidIdleMs < 300_000) return estimate(0.30);
+    if (hidIdleMs < 600_000) return estimate(0.12);
+    return estimate(0.02);
   }
 
   const sinceUserActivity =
@@ -135,37 +101,8 @@ export function computePresenceProbability(signals: PresenceSignals): PresenceEs
       ? Math.max(0, signals.now - signals.lastUserActivityAt)
       : null;
 
-  if (sinceUserActivity === null) {
-    return {
-      pReturn: 0.30,
-      reason: 'fallback',
-      isShielded: false,
-      hasRecentRepoEdit: false,
-    };
-  }
-
-  if (sinceUserActivity < 300_000) {
-    return {
-      pReturn: 0.45,
-      reason: 'fallback',
-      isShielded: false,
-      hasRecentRepoEdit: false,
-    };
-  }
-
-  if (sinceUserActivity < 600_000) {
-    return {
-      pReturn: 0.15,
-      reason: 'fallback',
-      isShielded: false,
-      hasRecentRepoEdit: false,
-    };
-  }
-
-  return {
-    pReturn: 0.02,
-    reason: 'fallback',
-    isShielded: false,
-    hasRecentRepoEdit: false,
-  };
+  if (sinceUserActivity === null) return estimate(0.30);
+  if (sinceUserActivity < 300_000) return estimate(0.45);
+  if (sinceUserActivity < 600_000) return estimate(0.15);
+  return estimate(0.02);
 }

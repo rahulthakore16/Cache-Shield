@@ -24,7 +24,6 @@ export interface CacheShieldConfig {
 
 export interface LifetimeStats {
   pingsSent: number;
-  pingsSkipped: number;
   deadPrefixDisarms: number;
   warmCompactsTriggered: number;
   bustsPrevented: number;
@@ -33,12 +32,8 @@ export interface LifetimeStats {
 }
 
 export interface BustWarning {
-  source: 'claude-md' | 'tools' | 'both';
   summary: string;
   fingerprint: string;
-  rewriteTokens: number;
-  rewriteCostUsd: number;
-  detectedAt: number;
 }
 
 export interface CacheShieldState {
@@ -62,14 +57,12 @@ export interface CacheShieldState {
   lastLoggedBustFingerprint: string | null;
   disarmedReason: string | null;
   pingInFlightAt: number | null;
-  lastTickAt: number | null;
 }
 
 export interface ModelPricingRates {
   label: string;
   inputUsdPerMTok: number;
   outputUsdPerMTok: number;
-  /** Cache reads cost 0.1x input on most models, 0.05x on Opus/Sonnet 5.5. */
   cacheReadMultiplier: number;
 }
 
@@ -86,48 +79,21 @@ export interface PresenceSignals {
 
 export interface PresenceEstimate {
   pReturn: number;
-  reason: 'active-work' | 'recent-repo-edit' | 'hid-active' | 'hid-idle' | 'hid-afk' | 'fallback';
   isShielded: boolean;
   hasRecentRepoEdit: boolean;
 }
 
 export interface WarmEvResult {
   shouldWarm: boolean;
-  evUsd: number;
-  avoidedRewriteUsd: number;
-  pingCostUsd: number;
-  writeMultiplier: number;
-  reason:
-    | 'positive-ev'
-    | 'below-min-tokens'
-    | 'ev-below-threshold'
-    | 'max-idle-pings'
-    | 'outside-lead-window'
-    | 'cache-expired';
 }
 
 export interface CompactEvResult {
   shouldCompact: boolean;
-  savingsUsd: number;
-  estimatedOutputCostUsd: number;
   netSavingsUsd: number;
-  reason:
-    | 'positive-ev'
-    | 'opt-in-disabled'
-    | 'session-busy'
-    | 'below-min-tokens'
-    | 'warming-active'
-    | 'outside-lead-window'
-    | 'cache-expired'
-    | 'negative-ev'
-    | 'already-pending';
 }
 
 export interface GuardCheckResult {
   shouldGuard: boolean;
-  command: string;
-  cachedTokens: number;
-  remainingMs: number;
   penaltyUsd: number;
   question: string;
 }
@@ -150,24 +116,8 @@ export interface UsageSnapshot {
 
 export type TickAction =
   | { kind: 'none'; state: CacheShieldState }
-  | {
-      kind: 'warm';
-      state: CacheShieldState;
-      presence: PresenceEstimate;
-      ev: WarmEvResult;
-      remainingMs: number;
-    }
-  | {
-      kind: 'compact';
-      state: CacheShieldState;
-      presence: PresenceEstimate;
-      compactEv: CompactEvResult;
-      remainingMs: number;
-    }
-  | {
-      kind: 'cool-down';
-      state: CacheShieldState;
-    };
+  | { kind: 'warm'; state: CacheShieldState }
+  | { kind: 'compact'; state: CacheShieldState; compactEv: CompactEvResult };
 
 export const TTL_5M_MS = 300_000;
 export const TTL_1H_MS = 3_600_000;
@@ -194,7 +144,6 @@ export const DEFAULT_CONFIG: CacheShieldConfig = {
 
 export const DEFAULT_STATS: LifetimeStats = {
   pingsSent: 0,
-  pingsSkipped: 0,
   deadPrefixDisarms: 0,
   warmCompactsTriggered: 0,
   bustsPrevented: 0,
@@ -229,69 +178,72 @@ export function createInitialState(
     lastLoggedBustFingerprint: null,
     disarmedReason: null,
     pingInFlightAt: null,
-    lastTickAt: null,
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function readBoolean(input: Record<string, unknown>, key: string, fallback: boolean): boolean {
+  const value = input[key];
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function readNonNegative(input: Record<string, unknown>, key: string, fallback: number): number {
+  const value = input[key];
+  return typeof value === 'number' && value >= 0 ? value : fallback;
+}
+
 export function normalizeConfig(raw: unknown): CacheShieldConfig {
-  if (typeof raw !== 'object' || raw === null) {
+  if (!isRecord(raw)) {
     return { ...DEFAULT_CONFIG };
   }
-  const obj = raw as Record<string, unknown>;
-  const ttlOverride =
-    typeof obj['ttlOverrideMs'] === 'number' &&
-    (obj['ttlOverrideMs'] === TTL_5M_MS || obj['ttlOverrideMs'] === TTL_1H_MS)
-      ? obj['ttlOverrideMs']
+  const input = raw;
+  const rawTtl = input['ttlOverrideMs'];
+  const ttlOverrideMs =
+    typeof rawTtl === 'number' && (rawTtl === TTL_5M_MS || rawTtl === TTL_1H_MS)
+      ? rawTtl
       : null;
 
   return {
-    enabled: typeof obj['enabled'] === 'boolean' ? obj['enabled'] : DEFAULT_CONFIG.enabled,
-    autoCompactOnExpiry:
-      typeof obj['autoCompactOnExpiry'] === 'boolean'
-        ? obj['autoCompactOnExpiry']
-        : DEFAULT_CONFIG.autoCompactOnExpiry,
-    guardEnabled:
-      typeof obj['guardEnabled'] === 'boolean' ? obj['guardEnabled'] : DEFAULT_CONFIG.guardEnabled,
-    minTokens:
-      typeof obj['minTokens'] === 'number' && obj['minTokens'] >= 0
-        ? obj['minTokens']
-        : DEFAULT_CONFIG.minTokens,
-    compactMinTokens:
-      typeof obj['compactMinTokens'] === 'number' && obj['compactMinTokens'] >= 0
-        ? obj['compactMinTokens']
-        : DEFAULT_CONFIG.compactMinTokens,
-    guardMinTokens:
-      typeof obj['guardMinTokens'] === 'number' && obj['guardMinTokens'] >= 0
-        ? obj['guardMinTokens']
-        : DEFAULT_CONFIG.guardMinTokens,
-    minEvUsd:
-      typeof obj['minEvUsd'] === 'number' && obj['minEvUsd'] >= 0
-        ? obj['minEvUsd']
-        : DEFAULT_CONFIG.minEvUsd,
-    maxIdlePings:
-      typeof obj['maxIdlePings'] === 'number' && obj['maxIdlePings'] >= 0
-        ? Math.floor(obj['maxIdlePings'])
-        : DEFAULT_CONFIG.maxIdlePings,
-    ttlOverrideMs: ttlOverride,
+    enabled: readBoolean(input, 'enabled', DEFAULT_CONFIG.enabled),
+    autoCompactOnExpiry: readBoolean(
+      input,
+      'autoCompactOnExpiry',
+      DEFAULT_CONFIG.autoCompactOnExpiry,
+    ),
+    guardEnabled: readBoolean(input, 'guardEnabled', DEFAULT_CONFIG.guardEnabled),
+    minTokens: readNonNegative(input, 'minTokens', DEFAULT_CONFIG.minTokens),
+    compactMinTokens: readNonNegative(
+      input,
+      'compactMinTokens',
+      DEFAULT_CONFIG.compactMinTokens,
+    ),
+    guardMinTokens: readNonNegative(input, 'guardMinTokens', DEFAULT_CONFIG.guardMinTokens),
+    minEvUsd: readNonNegative(input, 'minEvUsd', DEFAULT_CONFIG.minEvUsd),
+    maxIdlePings: Math.floor(
+      readNonNegative(input, 'maxIdlePings', DEFAULT_CONFIG.maxIdlePings),
+    ),
+    ttlOverrideMs,
   };
 }
 
 export function normalizeStats(raw: unknown): LifetimeStats {
-  if (typeof raw !== 'object' || raw === null) {
+  if (!isRecord(raw)) {
     return { ...DEFAULT_STATS };
   }
-  const obj = raw as Record<string, unknown>;
-  const num = (key: string): number => {
-    const val = obj[key];
-    return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : 0;
+  const input = raw;
+  const readCount = (key: string): number => {
+    const value = input[key];
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
   };
   return {
-    pingsSent: num('pingsSent'),
-    pingsSkipped: num('pingsSkipped'),
-    deadPrefixDisarms: num('deadPrefixDisarms'),
-    warmCompactsTriggered: num('warmCompactsTriggered'),
-    bustsPrevented: num('bustsPrevented'),
-    estimatedSavedUsd: num('estimatedSavedUsd'),
-    estimatedPingSpendUsd: num('estimatedPingSpendUsd'),
+    pingsSent: readCount('pingsSent'),
+    deadPrefixDisarms: readCount('deadPrefixDisarms'),
+    warmCompactsTriggered: readCount('warmCompactsTriggered'),
+    bustsPrevented: readCount('bustsPrevented'),
+    estimatedSavedUsd: readCount('estimatedSavedUsd'),
+    estimatedPingSpendUsd: readCount('estimatedPingSpendUsd'),
   };
 }

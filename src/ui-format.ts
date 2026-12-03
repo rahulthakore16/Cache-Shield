@@ -12,9 +12,18 @@ import {
   type LifetimeStats,
 } from './types';
 
-export interface AbovePromptBandView {
+interface AbovePromptBandView {
   text: string;
   color: 'warning' | 'claude' | 'success' | 'subtle';
+}
+
+function isShielded(state: CacheShieldState): boolean {
+  return (
+    state.phase === 'SUBAGENT_SHIELD' ||
+    state.inFlightSubagents > 0 ||
+    state.inFlightLongTools > 0 ||
+    state.trackedAgentIds.length > 0
+  );
 }
 
 export function formatTokenCount(tokens: number): string {
@@ -49,7 +58,7 @@ export function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-export function formatTtlLabel(ttlMs: number): string {
+function formatTtlLabel(ttlMs: number): string {
   return ttlMs >= TTL_1H_MS ? '1h' : '5m';
 }
 
@@ -70,13 +79,8 @@ export function formatStatusLine(
 
   const tokens = formatTokenCount(state.cachedTokens);
   const ttl = formatDurationShort(remainingMs);
-  const isShielded =
-    state.phase === 'SUBAGENT_SHIELD' ||
-    state.inFlightSubagents > 0 ||
-    state.inFlightLongTools > 0 ||
-    state.trackedAgentIds.length > 0;
 
-  if (isShielded) {
+  if (isShielded(state)) {
     return `shield ${tokens} · ${ttl}`;
   }
   if (state.phase === 'COOLED_DOWN') {
@@ -117,13 +121,7 @@ export function formatAbovePromptBand(
     };
   }
 
-  const isShielded =
-    state.phase === 'SUBAGENT_SHIELD' ||
-    state.inFlightSubagents > 0 ||
-    state.inFlightLongTools > 0 ||
-    state.trackedAgentIds.length > 0;
-
-  if (isShielded) {
+  if (isShielded(state)) {
     return {
       text: `Shielding parent cache · ${tokens} · ${ttl} left`,
       color: 'claude',
@@ -165,7 +163,7 @@ export function formatStatusReport(
     `  Rewrite risk:   ~${formatUsd(penaltyUsd)} (est.)`,
     `  Idle pings:     ${state.pingsUsed}/${config.maxIdlePings}${activeShields > 0 ? ` · Shielding parent cache (${activeShields} active)` : ''}`,
     `  Protections:    guard=${config.guardEnabled ? 'on' : 'off'}, warm-compact=${config.autoCompactOnExpiry ? 'on' : 'off'}`,
-    `  Lifetime (est): ${formatUsd(stats.estimatedSavedUsd)} saved, ${stats.pingsSent} pings (${formatUsd(stats.estimatedPingSpendUsd)}), ${stats.bustsPrevented} busts prevented, ${stats.warmCompactsTriggered} warm compacts`,
+    `  Lifetime (est): ${formatUsd(stats.estimatedSavedUsd)} saved, ${stats.pingsSent} pings (${formatUsd(stats.estimatedPingSpendUsd)}), ${stats.bustsPrevented} busts prevented, ${stats.deadPrefixDisarms} dead-prefix disarms, ${stats.warmCompactsTriggered} warm compacts`,
   ];
 
   if (state.bustWarning) {

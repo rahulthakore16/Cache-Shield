@@ -94,13 +94,10 @@ export function getWriteMultiplier(ttlMs: number): number {
 }
 
 export function computeLeadMs(ttlMs: number): number {
-  const raw = Math.round(ttlMs * LEAD_FRACTION);
-  if (raw < LEAD_MIN_MS) return LEAD_MIN_MS;
-  if (raw > LEAD_MAX_MS) return LEAD_MAX_MS;
-  return raw;
+  return Math.min(LEAD_MAX_MS, Math.max(LEAD_MIN_MS, Math.round(ttlMs * LEAD_FRACTION)));
 }
 
-export function getLastCacheActivityAt(state: CacheShieldState): number {
+function getLastCacheActivityAt(state: CacheShieldState): number {
   const writeAt = state.lastCacheWriteAt ?? 0;
   const readAt = state.lastCacheReadAt ?? 0;
   return Math.max(writeAt, readAt);
@@ -145,7 +142,6 @@ export function evaluateWarmEv(
   presence: PresenceEstimate,
   remainingMs: number,
 ): WarmEvResult {
-  const writeMultiplier = getWriteMultiplier(state.ttlMs);
   const avoidedRewriteUsd = computeRewritePenaltyUsd(
     state.cachedTokens,
     state.model,
@@ -153,24 +149,19 @@ export function evaluateWarmEv(
   );
   const pingCostUsd = computePingCostUsd(state.cachedTokens, state.model);
   const evUsd = presence.pReturn * avoidedRewriteUsd - pingCostUsd;
-  const metrics = { evUsd, avoidedRewriteUsd, pingCostUsd, writeMultiplier };
-  const deny = (reason: WarmEvResult['reason']): WarmEvResult => ({
-    shouldWarm: false,
-    ...metrics,
-    reason,
-  });
+  const deny = (): WarmEvResult => ({ shouldWarm: false });
 
-  if (remainingMs <= 0) return deny('cache-expired');
-  if (remainingMs > computeLeadMs(state.ttlMs)) return deny('outside-lead-window');
-  if (state.cachedTokens < config.minTokens) return deny('below-min-tokens');
+  if (remainingMs <= 0) return deny();
+  if (remainingMs > computeLeadMs(state.ttlMs)) return deny();
+  if (state.cachedTokens < config.minTokens) return deny();
 
   const bypassPingCap = presence.isShielded || presence.hasRecentRepoEdit;
   if (!bypassPingCap && state.pingsUsed >= config.maxIdlePings) {
-    return deny('max-idle-pings');
+    return deny();
   }
-  if (evUsd < config.minEvUsd) return deny('ev-below-threshold');
+  if (evUsd < config.minEvUsd) return deny();
 
-  return { shouldWarm: true, ...metrics, reason: 'positive-ev' };
+  return { shouldWarm: true };
 }
 
 export function evaluateCompactEv(
@@ -187,33 +178,28 @@ export function evaluateCompactEv(
     state.cachedTokens * (1 - pricing.cacheReadMultiplier) * inputPricePerToken;
   const estimatedOutputCostUsd = ESTIMATED_COMPACT_OUTPUT_TOKENS * outputPricePerToken;
   const netSavingsUsd = savingsUsd - estimatedOutputCostUsd;
-  const metrics = { savingsUsd, estimatedOutputCostUsd, netSavingsUsd };
-  const skip = (reason: CompactEvResult['reason']): CompactEvResult => ({
-    shouldCompact: false,
-    ...metrics,
-    reason,
-  });
+  const skip = (): CompactEvResult => ({ shouldCompact: false, netSavingsUsd });
 
-  if (!config.autoCompactOnExpiry) return skip('opt-in-disabled');
-  if (state.phase === 'COMPACT_PENDING') return skip('already-pending');
+  if (!config.autoCompactOnExpiry) return skip();
+  if (state.phase === 'COMPACT_PENDING') return skip();
 
   const isBusy =
     state.turnActive ||
     state.inFlightSubagents > 0 ||
     state.inFlightLongTools > 0 ||
     state.trackedAgentIds.length > 0;
-  if (isBusy) return skip('session-busy');
-  if (remainingMs <= 0) return skip('cache-expired');
-  if (remainingMs > computeLeadMs(state.ttlMs)) return skip('outside-lead-window');
-  if (state.cachedTokens < config.compactMinTokens) return skip('below-min-tokens');
-  if (warmDecision.shouldWarm) return skip('warming-active');
+  if (isBusy) return skip();
+  if (remainingMs <= 0) return skip();
+  if (remainingMs > computeLeadMs(state.ttlMs)) return skip();
+  if (state.cachedTokens < config.compactMinTokens) return skip();
+  if (warmDecision.shouldWarm) return skip();
 
   const warmingExhaustedOrAfk =
     state.pingsUsed >= config.maxIdlePings || presence.pReturn < 0.1;
-  if (!warmingExhaustedOrAfk) return skip('warming-active');
-  if (netSavingsUsd <= 0) return skip('negative-ev');
+  if (!warmingExhaustedOrAfk) return skip();
+  if (netSavingsUsd <= 0) return skip();
 
-  return { shouldCompact: true, ...metrics, reason: 'positive-ev' };
+  return { shouldCompact: true, netSavingsUsd };
 }
 
 function parseTtlString(raw: unknown): number | null {
@@ -223,11 +209,17 @@ function parseTtlString(raw: unknown): number | null {
     return null;
   }
   if (typeof raw !== 'string') return null;
-  const v = raw.trim().toLowerCase();
-  if (v === '1h' || v === '60m' || v === '3600' || v === '3600s' || v === '3600000') {
+  const value = raw.trim().toLowerCase();
+  if (
+    value === '1h' ||
+    value === '60m' ||
+    value === '3600' ||
+    value === '3600s' ||
+    value === '3600000'
+  ) {
     return TTL_1H_MS;
   }
-  if (v === '5m' || v === '300' || v === '300s' || v === '300000') {
+  if (value === '5m' || value === '300' || value === '300s' || value === '300000') {
     return TTL_5M_MS;
   }
   return null;
@@ -236,8 +228,8 @@ function parseTtlString(raw: unknown): number | null {
 function isTruthyFlag(raw: unknown): boolean {
   if (raw === true || raw === 1) return true;
   if (typeof raw !== 'string') return false;
-  const v = raw.trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'yes' || v === 'on';
+  const value = raw.trim().toLowerCase();
+  return value === '1' || value === 'true' || value === 'yes' || value === 'on';
 }
 
 export function detectConfiguredTtl(
